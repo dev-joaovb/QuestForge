@@ -70,3 +70,29 @@ export function buildRealPdfBuffer(options: BuildRealPdfBufferOptions): Buffer {
 
   return Buffer.from(pdfContent, 'latin1');
 }
+
+/** PDF 1.7 em memória, com recorte deslocado e /UserUnit em uma página rotacionada. */
+export function buildRotatedCroppedPdf(rotation: 0 | 90 | 180 | 270 = 90): Buffer {
+  const stream = 'BT /F1 12 Tf 50 60 Td (Texto digital) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [10 20 410 210] /CropBox [30 45 385 190] ' +
+      `/Rotate ${rotation} /UserUnit 2 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = '%PDF-1.7\n';
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) {
+    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'ascii');
+}
