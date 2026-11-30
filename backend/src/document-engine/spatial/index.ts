@@ -35,3 +35,11 @@ export type {
   ReconstructedPdfTextPage,
   UnassignedPdfTextReason,
 } from './pdf-text-reconstruction.types.ts';
+export { reconstructPdfReadingOrder } from './pdf-reading-order.ts';
+export { PdfReadingLayoutError } from './pdf-reading-layout.types.ts';
+export type {
+  OrderedPdfReadingBlock, PdfReadingBand, PdfReadingColumn, PdfReadingDiagnostic,
+  PdfReadingIssue, PdfReadingPage, UnresolvedPdfReadingBlock,
+} from './pdf-reading-layout.types.ts';
+export { adaptPdfReadingLayout } from './pdf-reading-contract-adapter.ts';
+export type { PdfReadingLayoutAdaptation, PdfReadingLayoutInput } from './pdf-reading-contract-adapter.ts';
