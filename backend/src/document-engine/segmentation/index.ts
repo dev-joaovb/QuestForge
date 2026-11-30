@@ -7,3 +7,11 @@ export type {
   QuestionMarkerRecognizer, QuestionSegmentationDiagnostic, QuestionSegmentationPage, QuestionSegmentEnd,
   QuestionTextRange,
 } from './question-segmentation.types.ts';
+export { recognizeMinimalAlternativeMarker } from './alternative-marker-recognizer.ts';
+export { reconstructPdfAlternatives, reconstructQuestionAlternatives } from './alternative-reconstruction.ts';
+export { AlternativeReconstructionError } from './alternative-reconstruction.types.ts';
+export type {
+  AlternativeCandidate, AlternativeDiagnostic, AlternativeMarker, AlternativeMarkerContext, AlternativeMarkerMatch,
+  AlternativeMarkerRecognizer, AlternativeRecognition, AlternativeReconstruction, AlternativeReconstructionPage,
+  AlternativeTextPiece,
+} from './alternative-reconstruction.types.ts';
