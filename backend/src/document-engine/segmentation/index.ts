@@ -15,3 +15,11 @@ export type {
   AlternativeMarkerRecognizer, AlternativeRecognition, AlternativeReconstruction, AlternativeReconstructionPage,
   AlternativeTextPiece,
 } from './alternative-reconstruction.types.ts';
+export { reconstructPdfCrossPageQuestions } from './cross-page-reconstruction.ts';
+export { recognizeCrossPageContinuity } from './cross-page-policy.ts';
+export { CrossPageReconstructionError } from './cross-page.types.ts';
+export type {
+  CrossPageAlternativeAnchor, CrossPageBoundary, CrossPageContinuityStrategy, CrossPageDiagnostic, CrossPageEvidence,
+  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPagePage, CrossPageQuestion, CrossPageQuestionAnchor,
+  CrossPageReconstruction, CrossPageStrategyContext, CrossPageTextPiece,
+} from './cross-page.types.ts';
