@@ -11,3 +11,15 @@ export type {
   PdfUserSpace,
   PdfViewportSnapshot,
 } from './pdf-spatial.types.ts';
+export { normalizePdfSpatialDocument, normalizePdfSpatialPage } from './pdf-spatial-normalization.ts';
+export { PdfSpatialNormalizationError } from './pdf-spatial-normalization.types.ts';
+export type {
+  NormalizedPdfSpatialDocument,
+  NormalizedPdfSpatialPage,
+  NormalizedPdfTextBounds,
+  NormalizedPdfTextItem,
+  PdfSpatialNormalizationErrorCode,
+  SpatialPoint,
+  SpatialQuadrilateral,
+  UnclippedSpatialBounds,
+} from './pdf-spatial-normalization.types.ts';

@@ -7,6 +7,7 @@ import {
 import { DEFAULT_MAX_PDF_SIZE_BYTES } from '../../validators/pdf-document.validator.ts';
 import { isDocumentAbortSignal } from '../validators/document-primitives.schema.ts';
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../validators/index.ts';
+import { MAX_PDF_SPATIAL_RECORDS } from './pdf-spatial-limits.ts';
 import {
   capturePageGeometry,
   captureTextChunk,
@@ -25,9 +26,6 @@ import {
 // Tetos de tamanho e prazo do processamento de PDFs já adotados pelo backend.
 const MAX_PDF_BYTES = 100 * 1024 * 1024;
 const MAX_PDF_TIMEOUT_MS = 120_000;
-// Teto provisório de registros do PDF.js por documento, incluindo marcadores e estilos.
-// A contagem limita alocações do resultado mesmo quando os itens não têm texto.
-const MAX_PDF_SPATIAL_RECORDS = 250_000;
 
 export interface PdfSpatialLoadingTask {
   readonly promise: Promise<{

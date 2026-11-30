@@ -10,7 +10,7 @@ import {
   type PdfSpatialLoadingTask,
 } from '../src/document-engine/spatial/index.ts';
 import type { PdfSpatialPageSource } from '../src/document-engine/spatial/pdf-spatial-page.ts';
-import { buildRealPdfBuffer } from './helpers/pdf-test.helper.ts';
+import { buildRealPdfBuffer, buildRotatedCroppedPdf } from './helpers/pdf-test.helper.ts';
 
 function textItem(overrides: Record<string, unknown> = {}) {
   return {
@@ -414,32 +414,6 @@ describe('captura espacial — execução e limites', () => {
     await expectCaptureError(capture.capture(input), 'PDF_CLEANUP_FAILED');
   });
 });
-
-/** PDF 1.7 em memória, com recorte deslocado e /UserUnit em uma página rotacionada. */
-function buildRotatedCroppedPdf(): Buffer {
-  const stream = 'BT /F1 12 Tf 50 60 Td (Texto digital) Tj ET';
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [10 20 410 210] /CropBox [30 45 385 190] ' +
-      '/Rotate 90 /UserUnit 2 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-  ];
-  let pdf = '%PDF-1.7\n';
-  const offsets = objects.map((object, index) => {
-    const offset = pdf.length;
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets) {
-    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(pdf, 'ascii');
-}
 
 describe('captura espacial — PDF.js real', () => {
   it('captura texto e dimensões de um PDF digital padrão com a fixture existente', async () => {
