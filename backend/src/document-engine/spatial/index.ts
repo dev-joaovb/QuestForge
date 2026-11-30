@@ -23,3 +23,15 @@ export type {
   SpatialQuadrilateral,
   UnclippedSpatialBounds,
 } from './pdf-spatial-normalization.types.ts';
+export { reconstructPdfSpatialTextPage } from './pdf-text-reconstruction.ts';
+export { PdfTextReconstructionError } from './pdf-text-reconstruction.types.ts';
+export type {
+  PdfTextReconstructionDiagnostic,
+  PdfTextReconstructionDiagnosticCode,
+  PdfTextSeparator,
+  ReconstructedPdfTextBlock,
+  ReconstructedPdfTextGeometry,
+  ReconstructedPdfTextLine,
+  ReconstructedPdfTextPage,
+  UnassignedPdfTextReason,
+} from './pdf-text-reconstruction.types.ts';
