@@ -14,14 +14,23 @@ export interface BuildRealPdfBufferOptions {
  * para exercitar validadores de magic bytes, extratores PdfJsTextExtractor e pipelines multipart.
  */
 export function buildRealPdfBuffer(options: BuildRealPdfBufferOptions): Buffer {
+  const streams = options.pageTexts.map(text => {
+    const escapedText = text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    return escapedText.length > 0 ? `BT /F1 12 Tf 50 700 Td (${escapedText}) Tj ET` : '';
+  });
+  return buildPdfFromTextStreams(streams);
+}
+
+/** Monta páginas Letter com fluxos sintéticos de operadores PDF e fonte /F1 Helvetica. */
+export function buildPdfFromTextStreams(streams: readonly string[]): Buffer {
   const objects: string[] = [];
-  const pageCount = options.pageTexts.length;
+  const pageCount = streams.length;
 
   // Obj 1: Catalog
   objects.push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
 
   // Obj 2: Pages
-  const kidsRefs = options.pageTexts.map((_, i) => `${4 + i * 2} 0 R`).join(' ');
+  const kidsRefs = streams.map((_, i) => `${4 + i * 2} 0 R`).join(' ');
   objects.push(
     `2 0 obj\n<< /Type /Pages /Kids [${kidsRefs}] /Count ${pageCount} >>\nendobj\n`
   );
@@ -32,15 +41,9 @@ export function buildRealPdfBuffer(options: BuildRealPdfBufferOptions): Buffer {
   );
 
   // Para cada página, cria Page obj (4 + i*2) e Content stream obj (5 + i*2)
-  options.pageTexts.forEach((text, i) => {
+  streams.forEach((streamContent, i) => {
     const pageObjNum = 4 + i * 2;
     const contentObjNum = 5 + i * 2;
-    const escapedText = text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-    const streamContent =
-      escapedText.length > 0
-        ? `BT /F1 12 Tf 50 700 Td (${escapedText}) Tj ET`
-        : '';
-
     objects.push(
       `${pageObjNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObjNum} 0 R >>\nendobj\n`
     );
