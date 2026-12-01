@@ -23,3 +23,12 @@ export type {
   CrossPageInput, CrossPageLine, CrossPageOwner, CrossPagePage, CrossPageQuestion, CrossPageQuestionAnchor,
   CrossPageReconstruction, CrossPageStrategyContext, CrossPageTextPiece,
 } from './cross-page.types.ts';
+export { consolidatePdfSharedContexts } from './shared-context-consolidation.ts';
+export { recognizeSharedContext } from './shared-context-recognizer.ts';
+export { SharedContextError } from './shared-context.types.ts';
+export type {
+  SharedContextBoundary, SharedContextCandidate, SharedContextConsolidation, SharedContextDiagnostic,
+  SharedContextLine, SharedContextLocation, SharedContextOptions, SharedContextOwner, SharedContextPage,
+  SharedContextRecognition, SharedContextRecognitionInput, SharedContextRecognizer, SharedContextReferenceTerm,
+  SharedContextTarget,
+} from './shared-context.types.ts';
