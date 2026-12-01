@@ -5,3 +5,8 @@ export type {
   EnemArea, EnemDetectionOptions, EnemDiagnostic, EnemEvidence, EnemLanguage, EnemLocation,
   EnemMetadataField, EnemMetadataKey, EnemMetadataObservation, EnemNature, EnemStructuralDetection,
 } from './enem-detection.types.ts';
+export { extractEnemObjective } from './enem-objective-extractor.ts';
+export type {
+  EnemObjectiveAlternative, EnemObjectiveContext, EnemObjectiveExtraction, EnemObjectiveExtractionOptions, EnemObjectiveFragment,
+  EnemObjectiveIssue, EnemObjectiveQuestion, EnemObjectiveText,
+} from './enem-objective.types.ts';
