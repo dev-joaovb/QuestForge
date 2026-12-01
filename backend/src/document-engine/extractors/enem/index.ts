@@ -1,0 +1,7 @@
+export { detectEnemStructure } from './enem-detector.ts';
+export { recognizeEnemAlternativeMarker, recognizeEnemQuestionMarker } from './enem-markers.ts';
+export { ENEM_DETECTION_IDENTITY, EnemDetectionError } from './enem-detection.types.ts';
+export type {
+  EnemArea, EnemDetectionOptions, EnemDiagnostic, EnemEvidence, EnemLanguage, EnemLocation,
+  EnemMetadataField, EnemMetadataKey, EnemMetadataObservation, EnemNature, EnemStructuralDetection,
+} from './enem-detection.types.ts';
