@@ -72,9 +72,30 @@ function labelRange(text: string, line: SharedContextLine) {
   return enemLocation(line, { start: Math.max(0, start), end: text.trimEnd().length });
 }
 
+export interface EnemStructureObserver {
+  question(anchor: CrossPageQuestionAnchor, observation: {
+    readonly number: number | null;
+    readonly marker: EnemLocation;
+    readonly area: EnemEvidence | null;
+    readonly day: 1 | 2 | null;
+    readonly conflict: boolean;
+    readonly essay: boolean;
+    readonly foreign: EnemEvidence | null;
+  }): void;
+  section(evidence: EnemEvidence): void;
+  essayLine(line: SharedContextLine): void;
+}
+
 /** Reconhecimento estrutural sobre uma visão consolidada, sem produzir extrações. */
 export function detectEnemStructure(
   source: SharedContextConsolidation, options: EnemDetectionOptions = {},
+): EnemStructuralDetection {
+  return inspectEnemStructure(source, options);
+}
+
+/** Eventos estruturais são entregues à extração antes dos limites de retenção. */
+export function inspectEnemStructure(
+  source: SharedContextConsolidation, options: EnemDetectionOptions, observer?: EnemStructureObserver,
 ): EnemStructuralDetection {
   const { pages, questions } = inspectEnemSource(source);
   const evidence: EnemEvidence[] = [];
@@ -93,6 +114,9 @@ export function detectEnemStructure(
   const days = new Map<number, Set<1 | 2>>();
   let area: EnemArea | null = null;
   let language: EnemLanguage | null = null;
+  let areaEvidence: EnemEvidence | null = null;
+  let languageEvidence: EnemEvidence | null = null;
+  let languageInstruction: EnemEvidence | null = null;
   let explicitDay: 1 | 2 | null = null;
   let inEssay = false;
   let hasExamTitle = false;
@@ -115,6 +139,11 @@ export function detectEnemStructure(
     }
     omittedEvidenceCount++;
     return false;
+  }
+
+  function section(item: EnemEvidence): void {
+    observer?.section(item);
+    add(item);
   }
 
   function supportingDay(day: 1 | 2, location: EnemLocation): void {
@@ -147,17 +176,29 @@ export function detectEnemStructure(
         const question = questions.get(owner.question)!;
         const { originalNumber, evidence: rule } = question.original.source.marker;
         const number = questionNumber(originalNumber);
-        if (inEssay || number === null || rule === 'NUMERIC_PATTERN' || rule === 'AMBIGUOUS_INLINE' ||
-            rule === 'EXPLICIT_END') continue;
+        if (number === null || rule === 'NUMERIC_PATTERN' || rule === 'AMBIGUOUS_INLINE' || rule === 'EXPLICIT_END') {
+          observer?.question(owner.question, { number: null, marker: location, area: null, day: null,
+            conflict: false, essay: inEssay, foreign: null });
+          continue;
+        }
         const markerText = enemMarkerText(line.unit.line.text, piece.range);
         const observedNumber = markerText && /^\s*quest[ãa]o\s+([0-9]+)/iu.exec(markerText)?.[1];
-        if (observedNumber !== originalNumber) continue;
+        if (observedNumber !== originalNumber || inEssay) {
+          observer?.question(owner.question, { number: observedNumber === originalNumber ? number : null,
+            marker: location, area: null, day: null, conflict: false, essay: inEssay, foreign: null });
+          continue;
+        }
 
         const regular = number <= 180;
         const reference = area ? REFERENCE_AREAS[area] : null;
         const fitsArea = !!reference && regular && number >= reference.first && number <= reference.last;
         const fitsDay = explicitDay === null || (regular && (number <= 90 ? 1 : 2) === explicitDay);
         const conflict = (regular && !!reference && !fitsArea) || (regular && !fitsDay);
+        observer?.question(owner.question, {
+          number, marker: location, area: fitsArea || conflict ? areaEvidence : null,
+          day: conflict ? null : explicitDay ?? (fitsArea ? reference.day : null), conflict, essay: false,
+          foreign: number <= 5 && (area === null || area === 'LINGUAGENS') ? languageEvidence ?? languageInstruction : null,
+        });
         if (conflict) {
           contradictory = true;
           dayConflict ||= !fitsDay || (!!reference && (number <= 90 ? 1 : 2) !== reference.day);
@@ -204,6 +245,9 @@ export function detectEnemStructure(
     if (incoming && (interruptsSection(incoming) || !observable || unresolved || !previous.observable || previous.unresolved)) {
       area = null;
       language = null;
+      areaEvidence = null;
+      languageEvidence = null;
+      languageInstruction = null;
       languageNumbers.clear();
       inEssay = false;
     }
@@ -245,14 +289,17 @@ export function detectEnemStructure(
         area = matchedArea.area;
         inEssay = false;
         language = null;
+        languageEvidence = null;
+        if (area !== 'LINGUAGENS') languageInstruction = null;
         areas.add(area);
         const day = REFERENCE_AREAS[area].day;
         const conflict = explicitDay !== null && explicitDay !== day;
         contradictory ||= conflict;
         dayConflict ||= conflict;
         if (conflict) note({ code: 'INCOMPATIBLE_AREA', location, value: area });
-        add({ kind: 'AREA', strength: conflict ? 'CONTRADICTORY' : 'STRONG',
-          locations: matchedArea.lines.map(part => labelRange(part.unit.line.text, part)), value: area });
+        areaEvidence = { kind: 'AREA', strength: conflict ? 'CONTRADICTORY' : 'STRONG',
+          locations: matchedArea.lines.map(part => labelRange(part.unit.line.text, part)), value: area };
+        section(areaEvidence);
         index += matchedArea.lines.length - 1;
         continue;
       }
@@ -262,6 +309,18 @@ export function detectEnemStructure(
       const alternativeHeading = !heading && headingText(line, true);
       const essayInAlternative = !!alternativeHeading && essayHeading.test(alternativeHeading) && !!next &&
         compatibleFragments(line, next) && essayInstruction.test(headingText(next, true) ?? '');
+      if (observer && !inEssay && alternativeHeading && next && (languageEvidence || languageInstruction) &&
+          compatibleFragments(line, next)) {
+        const label = readLanguage(alternativeHeading);
+        const nextMarker = next.pieces.find(piece => piece.owner.kind === 'QUESTION_MARKER');
+        const nextNumber = nextMarker && 'question' in nextMarker.owner
+          ? questionNumber(questions.get(nextMarker.owner.question)!.original.source.marker.originalNumber) : null;
+        if (label && nextNumber !== null && nextNumber <= 5) {
+          // Uma nova indicação possível não resolve escopo nem altera a decisão documental.
+          languageEvidence = { kind: 'FOREIGN_LANGUAGE', strength: 'INSUFFICIENT', locations: [location], value: label };
+          observer.section(languageEvidence);
+        }
+      }
       const motivating = inEssay && essayInstruction.test(heading || alternativeHeading || '');
       if (heading || essayInAlternative || motivating) {
         if (cover && heading) {
@@ -283,6 +342,9 @@ export function detectEnemStructure(
               if (day !== explicitDay) {
                 area = null;
                 language = null;
+                areaEvidence = null;
+                languageEvidence = null;
+                if (day === 2) languageInstruction = null;
                 inEssay = false;
               }
               explicitDay = day;
@@ -300,13 +362,16 @@ export function detectEnemStructure(
         if (essayInAlternative || essayHeading.test(heading ?? '')) {
           area = null;
           language = null;
+          areaEvidence = null;
+          languageEvidence = null;
+          languageInstruction = null;
           inEssay = true;
           contradictory ||= explicitDay === 2;
           dayConflict ||= explicitDay === 2;
           if (areas.has('LINGUAGENS') || areas.has('HUMANAS')) supportingDay(1, location);
           note({ code: 'ESSAY_INDICATION', location });
           if (explicitDay === 2) note({ code: 'INCOMPATIBLE_AREA', location, value: 'REDACAO' });
-          add({ kind: 'ESSAY', strength: explicitDay === 2 ? 'CONTRADICTORY' : 'COMPLEMENTARY', locations: [location] });
+          section({ kind: 'ESSAY', strength: explicitDay === 2 ? 'CONTRADICTORY' : 'COMPLEMENTARY', locations: [location] });
         } else if (motivating) {
           add({ kind: 'MOTIVATING_TEXT', strength: 'COMPLEMENTARY', locations: [location] });
         } else if (!inEssay && heading) {
@@ -314,7 +379,11 @@ export function detectEnemStructure(
           if (label || (unowned(line) && foreignInstruction.test(heading))) {
             if (label) language = label;
             note({ code: 'FOREIGN_LANGUAGE_INDICATION', location, ...(label && { value: label }) });
-            add({ kind: 'FOREIGN_LANGUAGE', strength: 'COMPLEMENTARY', locations: [location], ...(label && { value: label }) });
+            const cue: EnemEvidence = { kind: 'FOREIGN_LANGUAGE', strength: 'COMPLEMENTARY',
+              locations: [location], ...(label && { value: label }) };
+            if (label) languageEvidence = cue;
+            else languageInstruction = cue;
+            section(cue);
           }
         }
       }
@@ -322,6 +391,7 @@ export function detectEnemStructure(
         hasMention = true;
         add({ kind: 'MENTION', strength: 'INSUFFICIENT', locations: [location] });
       }
+      if (inEssay) observer?.essayLine(line);
       collectQuestion(line);
     }
     if (explicitOnPage.size > 1) {
