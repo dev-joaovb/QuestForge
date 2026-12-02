@@ -27,6 +27,11 @@ export function sameRange(a: QuestionTextRange, b: QuestionTextRange): boolean {
   return !!a && !!b && a.start === b.start && a.end === b.end;
 }
 
+export function effectiveExplicitEnds(page: SharedContextConsolidation['pages'][number]) {
+  return new Set(page.source.source.unassociated.filter(({ reason }) => reason === 'END_MARKER')
+    .map(({ unit }) => unit.line));
+}
+
 function validRange(text: string, range: QuestionTextRange): boolean {
   return !!range && Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end) &&
     range.start >= 0 && range.end >= range.start && range.end <= text.length &&
