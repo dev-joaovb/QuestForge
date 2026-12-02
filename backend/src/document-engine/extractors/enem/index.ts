@@ -10,3 +10,8 @@ export type {
   EnemObjectiveAlternative, EnemObjectiveContext, EnemObjectiveExtraction, EnemObjectiveExtractionOptions, EnemObjectiveFragment,
   EnemObjectiveIssue, EnemObjectiveQuestion, EnemObjectiveText,
 } from './enem-objective.types.ts';
+export { EnemLanguageContextError, extractEnemForeignLanguage } from './enem-foreign-language-extractor.ts';
+export type {
+  EnemForeignLanguageExtraction, EnemLanguageCandidate, EnemLanguageContextLink, EnemLanguageEvidence, EnemLanguageIssue,
+  EnemLanguageResolution, EnemLanguageScope,
+} from './enem-foreign-language.types.ts';

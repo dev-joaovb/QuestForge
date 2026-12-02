@@ -4,8 +4,9 @@ import type {
 import { MAX_PDF_SPATIAL_RECORDS } from '../../spatial/pdf-spatial-limits.ts';
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../../validators/document-validation-limits.ts';
 import { enemLocation } from './enem-detection-input.ts';
-import { EnemDetectionError, type EnemArea } from './enem-detection.types.ts';
+import { EnemDetectionError, type EnemArea, type EnemEvidence, type EnemLocation } from './enem-detection.types.ts';
 import { inspectEnemStructure, type EnemStructureObserver } from './enem-detector.ts';
+import { reconcileEssaySections } from './enem-objective-essay.ts';
 import { indexObjectiveRegions, type EnemRegionLink } from './enem-objective-regions.ts';
 import { verifyObjectiveSource } from './enem-objective-source.ts';
 import type {
@@ -17,6 +18,10 @@ const blockingAmbiguities = new Set<EnemObjectiveIssue>([
   'CONTRADICTORY_SECTION', 'REPEATED_NUMBER', 'INVALID_ALTERNATIVE_LABEL', 'DUPLICATE_LABEL',
   'OUT_OF_ORDER_LABEL', 'UNRESOLVED_CONTENT', 'STRUCTURAL_HEADING_IN_BODY', 'UNRESOLVED_CONTEXT',
 ]);
+
+export function objectiveStructure(issues: readonly EnemObjectiveIssue[]): EnemObjectiveQuestion['structure'] {
+  return issues.some(issue => blockingAmbiguities.has(issue)) ? 'AMBIGUOUS' : issues.length ? 'PARTIAL' : 'COMPLETE';
+}
 
 class TextBuffer {
   readonly fragments: EnemObjectiveFragment[] = [];
@@ -135,8 +140,7 @@ function finishQuestion(state: QuestionState, contexts: EnemObjectiveQuestion['c
       status: option.ambiguous ? 'AMBIGUOUS' : !option.body.hasText ? 'EMPTY'
         : potentiallyOpen || option.body.omittedFragmentCount ? 'PARTIAL' : 'IDENTIFIED' };
   });
-  const structure = kind !== 'OBJECTIVE_CANDIDATE' ? 'NOT_EXTRACTABLE'
-    : [...issues].some(issue => blockingAmbiguities.has(issue)) ? 'AMBIGUOUS' : issues.size ? 'PARTIAL' : 'COMPLETE';
+  const structure = kind !== 'OBJECTIVE_CANDIDATE' ? 'NOT_EXTRACTABLE' : objectiveStructure([...issues]);
   if (!state.marker) throw new EnemDetectionError('INVALID_INPUT');
   const regions = [...state.regions.values()];
   return {
@@ -155,12 +159,35 @@ function finishQuestion(state: QuestionState, contexts: EnemObjectiveQuestion['c
 export function extractEnemObjective(
   source: SharedContextConsolidation, options: EnemObjectiveExtractionOptions = {},
 ): EnemObjectiveExtraction {
+  return reconstructEnemObjective(source, options);
+}
+
+/** A especialização linguística observa seções sem remover rótulos de conteúdo com proprietário. */
+type SectionObservation = Pick<EnemEvidence, 'kind' | 'strength' | 'value'> & {
+  readonly locations: readonly Omit<EnemLocation, 'source'>[];
+};
+
+export function reconstructEnemObjective(
+  source: SharedContextConsolidation, options: EnemObjectiveExtractionOptions,
+  observeSection?: (evidence: SectionObservation) => void,
+): EnemObjectiveExtraction {
   const observations = new Map<CrossPageQuestion['anchor'], QuestionState['observation']>();
   const structuralLines = new Set<SharedContextLine>();
   const essayLines = new Set<SharedContextLine>();
+  const essayOpenings = new Set<SharedContextLine>();
+  const areaHeadings = new Map<SharedContextLine, EnemEvidence>();
   const recognition = inspectEnemStructure(source, options, {
     question: (anchor, observation) => observations.set(anchor, observation),
     section: evidence => {
+      if (observeSection) {
+        const { kind, strength, value } = evidence;
+        const locations = evidence.locations.map(({ pageNumber, blockId, lineId, range }) =>
+          Object.freeze({ pageNumber, blockId, lineId, range: Object.freeze({ start: range.start, end: range.end }) }));
+        observeSection(Object.freeze({ kind, strength, value, locations: Object.freeze(locations) }));
+        if (kind === 'FOREIGN_LANGUAGE') return;
+        if (kind === 'ESSAY') essayOpenings.add(evidence.locations[0].source);
+        if (kind === 'AREA') areaHeadings.set(evidence.locations[0].source, evidence);
+      }
       for (const location of evidence.locations) structuralLines.add(location.source);
     },
     essayLine: line => essayLines.add(line),
@@ -171,6 +198,8 @@ export function extractEnemObjective(
     return { ...base, outcome: 'INCOMPATIBLE', questions: [], contexts: [], diagnostics: [],
       omittedDiagnosticCount: 0, omittedFragmentCount: 0, omittedRegionCount: 0 };
   }
+
+  if (essayOpenings.size) reconcileEssaySections(source, essayOpenings, areaHeadings, observations, essayLines);
 
   const regionIndex = indexObjectiveRegions(source.documentId, options.layout);
   const states = new Map(source.source.questions.map(question => {
