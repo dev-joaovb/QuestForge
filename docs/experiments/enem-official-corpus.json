@@ -1,0 +1,149 @@
+{
+  "protocol": "ENEM-OFFICIAL-1",
+  "documents": [
+    {
+      "id": "enem-2022-d1",
+      "partition": "development",
+      "group": "enem-2022-regular",
+      "source": "https://riep.inep.gov.br/items/56e52b5e-9782-4b09-aa4c-51f38d72497a",
+      "url": "https://riep.inep.gov.br/server/api/core/bitstreams/7d656252-c499-42dc-93c9-ea825cce7a0e/content",
+      "acquired": "2026-12-02",
+      "year": 2022,
+      "day": 1,
+      "booklet": "2",
+      "color": "AMARELO",
+      "modality": "REGULAR",
+      "pages": 32,
+      "bytes": 7947478,
+      "sha256": "a999768280002d07bdff5a734c50645a6984edff92063dab29a7bd35c30b44f5",
+      "features": [
+        "printed",
+        "regular",
+        "day-1"
+      ],
+      "limitations": [
+        "Uma cor por edição e dia."
+      ]
+    },
+    {
+      "id": "enem-2022-d2",
+      "partition": "development",
+      "group": "enem-2022-regular",
+      "source": "https://riep.inep.gov.br/items/56e52b5e-9782-4b09-aa4c-51f38d72497a",
+      "url": "https://riep.inep.gov.br/server/api/core/bitstreams/481e4c70-e485-4d0b-ac11-82746e24bc16/content",
+      "acquired": "2026-12-02",
+      "year": 2022,
+      "day": 2,
+      "booklet": "5",
+      "color": "AMARELO",
+      "modality": "REGULAR",
+      "pages": 32,
+      "bytes": 7058477,
+      "sha256": "068a960ff3fde64d89484995f1a323676c354ad1efa27c109f09a4bb90619756",
+      "features": [
+        "printed",
+        "regular",
+        "day-2"
+      ],
+      "limitations": [
+        "Uma cor por edição e dia."
+      ]
+    },
+    {
+      "id": "enem-2023-d1",
+      "partition": "validation",
+      "group": "enem-2023-regular",
+      "source": "https://riep.inep.gov.br/items/75be0df5-ba4c-42fa-9bec-347f92130afb",
+      "url": "https://riep.inep.gov.br/server/api/core/bitstreams/6f6e6a08-9f0b-4365-9f52-a24c5e4ab2e7/content",
+      "acquired": "2026-12-02",
+      "year": 2023,
+      "day": 1,
+      "booklet": "2",
+      "color": "AMARELO",
+      "modality": "REGULAR",
+      "pages": 32,
+      "bytes": 4261148,
+      "sha256": "4b3398572b57abab43b8290cec9133413ddf8d2476cae5b144b455399179e2f7",
+      "features": [
+        "printed",
+        "regular",
+        "day-1"
+      ],
+      "limitations": [
+        "Uma cor por edição e dia."
+      ]
+    },
+    {
+      "id": "enem-2023-d2",
+      "partition": "validation",
+      "group": "enem-2023-regular",
+      "source": "https://riep.inep.gov.br/items/75be0df5-ba4c-42fa-9bec-347f92130afb",
+      "url": "https://riep.inep.gov.br/server/api/core/bitstreams/3f2f049c-3994-4c95-966c-1ab61663b668/content",
+      "acquired": "2026-12-02",
+      "year": 2023,
+      "day": 2,
+      "booklet": "5",
+      "color": "AMARELO",
+      "modality": "REGULAR",
+      "pages": 32,
+      "bytes": 2479346,
+      "sha256": "582d0b2f74791ab49211a92a13774e0762e1f1bf17f8f14ba81e1a54290cc5c7",
+      "features": [
+        "printed",
+        "regular",
+        "day-2"
+      ],
+      "limitations": [
+        "Uma cor por edição e dia."
+      ]
+    },
+    {
+      "id": "enem-2024-d1",
+      "partition": "independent",
+      "group": "enem-2024-regular",
+      "source": "https://riep.inep.gov.br/items/ef756e8a-327c-489e-bd10-24324aa9d3f5",
+      "url": "https://riep.inep.gov.br/server/api/core/bitstreams/71aaf57d-a5b7-4300-bd8b-fcf2ec490570/content",
+      "acquired": "2026-12-02",
+      "year": 2024,
+      "day": 1,
+      "booklet": "2",
+      "color": "AMARELO",
+      "modality": "REGULAR",
+      "pages": 32,
+      "bytes": 4810400,
+      "sha256": "d35ce001b6e6fb978d68c3d4c57f2d08ff8a4eb36487f3dd1696fba831b24a9a",
+      "features": [
+        "printed",
+        "regular",
+        "day-1"
+      ],
+      "limitations": [
+        "Uma cor por edição e dia."
+      ]
+    },
+    {
+      "id": "enem-2024-d2",
+      "partition": "independent",
+      "group": "enem-2024-regular",
+      "source": "https://riep.inep.gov.br/items/ef756e8a-327c-489e-bd10-24324aa9d3f5",
+      "url": "https://riep.inep.gov.br/server/api/core/bitstreams/00b05856-bf94-4bfb-b209-65758a35b81b/content",
+      "acquired": "2026-12-02",
+      "year": 2024,
+      "day": 2,
+      "booklet": "5",
+      "color": "AMARELO",
+      "modality": "REGULAR",
+      "pages": 32,
+      "bytes": 4970445,
+      "sha256": "9707d9dae08c177dd27dcd5ac8d6ae97e6f9d45d46fb0892c84679838ff8a4ae",
+      "features": [
+        "printed",
+        "regular",
+        "day-2"
+      ],
+      "limitations": [
+        "Uma cor por edição e dia."
+      ]
+    }
+  ]
+}

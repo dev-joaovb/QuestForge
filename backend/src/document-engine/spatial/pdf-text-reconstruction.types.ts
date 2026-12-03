@@ -70,12 +70,21 @@ export interface ReconstructedPdfTextBlock {
   readonly geometry: ReconstructedPdfTextGeometry;
 }
 
+export interface RepresentedPdfTextItem {
+  /** A ocorrência original e seu representante pertencem à mesma página normalizada. */
+  readonly item: NormalizedPdfTextItem;
+  /** Item materializado em uma linha. A ocorrência representada não contribui texto adicional. */
+  readonly representative: NormalizedPdfTextItem;
+}
+
 export interface ReconstructedPdfTextPage {
   readonly source: NormalizedPdfSpatialPage;
   readonly pageNumber: number;
   /** Listagem por identidade de origem. */
   readonly lines: readonly ReconstructedPdfTextLine[];
   readonly blocks: readonly ReconstructedPdfTextBlock[];
+  /** Terceira população da página, disjunta dos itens de linha e de unassigned. Ausente ou vazia quando não há consolidação. */
+  readonly represented?: readonly RepresentedPdfTextItem[];
   readonly unassigned: readonly { readonly item: NormalizedPdfTextItem; readonly reason: UnassignedPdfTextReason }[];
   readonly diagnostics: readonly PdfTextReconstructionDiagnostic[];
   readonly omittedDiagnosticCount: number;

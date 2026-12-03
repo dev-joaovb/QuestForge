@@ -1,10 +1,14 @@
 import { MAX_PDF_SPATIAL_RECORDS } from '../spatial/pdf-spatial-limits.ts';
+import { matchesCanonicalPdfSpatialPage } from '../spatial/pdf-spatial-normalization.ts';
+import { PdfSpatialNormalizationError, type NormalizedPdfSpatialPage, type NormalizedPdfTextItem } from '../spatial/pdf-spatial-normalization.types.ts';
+import { findCoincidentTextRepresentatives, replayPdfTextMaterialization } from '../spatial/pdf-text-reconstruction.ts';
+import { PdfTextReconstructionError, type ReconstructedPdfTextPage } from '../spatial/pdf-text-reconstruction.types.ts';
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../validators/document-validation-limits.ts';
 import { MAX_ALTERNATIVE_MARKERS_PER_LINE } from './alternative-marker-recognizer.ts';
 import { CrossPageReconstructionError } from './cross-page.types.ts';
 import type { AlternativeReconstruction, AlternativeTextPiece } from './alternative-reconstruction.types.ts';
 import type {
-  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPagePage, CrossPageQuestionAnchor, CrossPageTextPiece,
+  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPagePage, CrossPageProvenance, CrossPageQuestionAnchor, CrossPageTextPiece,
 } from './cross-page.types.ts';
 import type { QuestionLineUnit, QuestionTextRange } from './question-segmentation.types.ts';
 
@@ -39,16 +43,86 @@ function validRange(text: string, range: QuestionTextRange): boolean {
     isBoundary(text, range.start) && isBoundary(text, range.end);
 }
 
-export function indexCrossPages(input: CrossPageInput): IndexedCrossPage[] {
+function verifyMaterializedText(page: ReconstructedPdfTextPage, represented: ReadonlySet<NormalizedPdfTextItem>): void {
+  const expected = (() => {
+    try {
+      return replayPdfTextMaterialization(page.source, represented);
+    } catch (error) {
+      if (error instanceof PdfTextReconstructionError) {
+        if (error.code === 'LIMIT_EXCEEDED') limit();
+        fail();
+      }
+      throw error;
+    }
+  })();
+  const linesById = new Map(expected.lines.map(line => [line.id, line]));
+  if (page.lines.length !== expected.lines.length || page.unassigned.length !== expected.unassigned.length) fail();
+  for (const line of page.lines) {
+    const original = linesById.get(line.id);
+    if (!original || line.text !== original.text || line.direction !== original.direction ||
+        line.viewportAngle !== original.viewportAngle || line.items.length !== original.items.length ||
+        line.separators.length !== original.separators.length) fail();
+    for (const [index, item] of original.items.entries()) {
+      if (line.items[index] !== item) fail();
+    }
+    for (const [index, separator] of original.separators.entries()) {
+      const actual = line.separators[index];
+      if (!actual || actual.beforeSourceIndex !== separator.beforeSourceIndex ||
+          actual.kind !== separator.kind || actual.text !== separator.text) fail();
+    }
+  }
+  const reasons = new Map(expected.unassigned.map(({ item, reason }) => [item, reason]));
+  for (const { item, reason } of page.unassigned) {
+    if (reasons.get(item) !== reason) fail();
+  }
+}
+
+/** A normalização conserva cada objeto capturado, inclusive itens vazios e sem geometria. */
+function verifyCaptureCoverage(page: NormalizedPdfSpatialPage, budget: { records: number; characters: number }): void {
+  const { textItems, fontStyles } = page.source;
+  budget.records += textItems.length + fontStyles.length;
+  if (budget.records > MAX_PDF_SPATIAL_RECORDS) limit();
+  if (textItems.length !== page.textItems.length) fail();
+
+  const fontByName = new Map<string, (typeof fontStyles)[number]>();
+  for (const style of fontStyles) {
+    if (!style || typeof style.fontName !== 'string' || typeof style.fontFamily !== 'string' ||
+        fontByName.has(style.fontName)) fail();
+    budget.characters += style.fontName.length + style.fontFamily.length;
+    if (budget.characters > LIMITS.MAX_AGGREGATE_TEXT_CHARS) limit();
+    fontByName.set(style.fontName, style);
+  }
+
+  const remaining = new Set<(typeof textItems)[number]>();
+  let previousIndex = -1;
+  for (const item of textItems) {
+    if (!item || item.pageNumber !== page.source.pageNumber || !Number.isSafeInteger(item.sourceIndex) ||
+        item.sourceIndex <= previousIndex || typeof item.fontName !== 'string' ||
+        typeof item.text !== 'string' || typeof item.hasEOL !== 'boolean' ||
+        (item.direction !== 'ltr' && item.direction !== 'rtl' && item.direction !== 'ttb')) fail();
+    budget.records += item.sourceIndex - previousIndex - 1;
+    budget.characters += item.text.length + item.fontName.length;
+    if (budget.records > MAX_PDF_SPATIAL_RECORDS || budget.characters > LIMITS.MAX_AGGREGATE_TEXT_CHARS) limit();
+    previousIndex = item.sourceIndex;
+    remaining.add(item);
+  }
+  for (const item of page.textItems) {
+    if (!item || !remaining.delete(item.source) || item.fontStyle !== (fontByName.get(item.source.fontName) ?? null)) fail();
+  }
+  if (remaining.size) fail();
+}
+
+export function indexCrossPages(input: CrossPageInput, provenance?: CrossPageProvenance): IndexedCrossPage[] {
   if (!input || typeof input.documentId !== 'string' || !input.documentId.trim() ||
       input.documentId.length > LIMITS.MAX_IDENTIFIER_LENGTH || !Array.isArray(input.pages)) {
     throw new CrossPageReconstructionError('INVALID_DOCUMENT');
   }
   if (input.pages.length > LIMITS.MAX_PAGES) limit();
+  if (provenance && provenance.size !== input.pages.length) fail();
 
   let previous = 0;
   let recordCount = 0;
-  let capturedItems = 0;
+  const captureBudget = { records: 0, characters: 0 };
   let characters = 0;
   let pieceCount = 0;
   const pages: IndexedCrossPage[] = [];
@@ -74,11 +148,29 @@ export function indexCrossPages(input: CrossPageInput): IndexedCrossPage[] {
         source.segments.length !== segmentation.segments.length ||
         segmentation.upstreamUnassigned !== reading.source.unassigned) fail();
 
-    capturedItems += spatial.textItems.length;
-    if (capturedItems > MAX_PDF_SPATIAL_RECORDS ||
+    const represented = reading.source.represented;
+    if (represented !== undefined && !Array.isArray(represented)) fail();
+    if (spatial.textItems.length > MAX_PDF_SPATIAL_RECORDS ||
+        (represented?.length ?? 0) > MAX_PDF_SPATIAL_RECORDS ||
         reading.source.lines.length > MAX_PDF_SPATIAL_RECORDS || reading.source.blocks.length > MAX_PDF_SPATIAL_RECORDS ||
         source.segments.length > MAX_PDF_SPATIAL_RECORDS ||
         reading.readingOrder.length + reading.unresolved.length > MAX_PDF_SPATIAL_RECORDS) limit();
+    const expectedPage = provenance?.get(number);
+    if (provenance && expectedPage !== null && expectedPage !== spatial.source) fail();
+    if (!Array.isArray(spatial.source.textItems) || !Array.isArray(spatial.source.fontStyles)) fail();
+    if (expectedPage === null && (spatial.source.textItems.length || spatial.textItems.length)) fail();
+    verifyCaptureCoverage(spatial, captureBudget);
+    if (expectedPage || spatial.textItems.length) {
+      try {
+        if (!matchesCanonicalPdfSpatialPage(spatial, expectedPage ?? spatial.source)) fail();
+      } catch (error) {
+        if (error instanceof PdfSpatialNormalizationError) {
+          if (error.code === 'LIMIT_EXCEEDED') limit();
+          fail();
+        }
+        throw error;
+      }
+    }
     const { width, height } = spatial.geometry?.orientedDimensions ?? {};
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) fail();
 
@@ -89,6 +181,8 @@ export function indexCrossPages(input: CrossPageInput): IndexedCrossPage[] {
     const originalLines = new Set(reading.source.lines);
     const originalItems = new Set(spatial.textItems);
     if (originalLines.size !== reading.source.lines.length || originalItems.size !== spatial.textItems.length) fail();
+    const materialized = represented?.length ? new Set<NormalizedPdfTextItem>() : undefined;
+    const representedItems = new Set<NormalizedPdfTextItem>();
     const blockIds = new Set<string>();
     const owned = new Map<QuestionLineUnit['line'], IndexedLine>();
     const explicitEnds = new Set<IndexedLine>();
@@ -109,6 +203,7 @@ export function indexCrossPages(input: CrossPageInput): IndexedCrossPage[] {
           !Array.isArray(line.separators) || !Array.isArray(line.items)) fail();
       for (const item of line.items) {
         if (!originalItems.delete(item) || item.source?.pageNumber !== number) fail();
+        materialized?.add(item);
       }
       ids.add(line.id);
       characters += line.text.length + Number(index < block.lines.length - 1);
@@ -136,7 +231,23 @@ export function indexCrossPages(input: CrossPageInput): IndexedCrossPage[] {
       inspectBlock(entry?.block);
       for (const [index, line] of entry.block.lines.entries()) inspectLine(line, entry.block, index);
     }
+    if (represented?.length && materialized) {
+      if (represented.length !== originalItems.size ||
+          !Number.isFinite(spatial.source.userSpace?.userUnit) || spatial.source.userSpace.userUnit <= 0) fail();
+      for (const relation of represented) {
+        if (!relation || !materialized.has(relation.representative) || !originalItems.delete(relation.item)) fail();
+        representedItems.add(relation.item);
+        characters += relation.item.source.text.length;
+      }
+      if (characters > LIMITS.MAX_AGGREGATE_TEXT_CHARS + MAX_PDF_SPATIAL_RECORDS) limit();
+      const admissible = findCoincidentTextRepresentatives(spatial);
+      for (const { item, representative } of represented) {
+        if (admissible.get(item) !== representative) fail();
+      }
+    }
     if (blocks.size !== 0 || originalLines.size !== 0 || originalItems.size !== 0) fail();
+    // Só a procedência do chamador permite exigir a reexecução mesmo com captura vazia.
+    if (expectedPage || spatial.textItems.length) verifyMaterializedText(reading.source, representedItems);
 
     function register(unit: QuestionLineUnit): IndexedLine {
       const coordinate = coordinates.get(unit?.line);

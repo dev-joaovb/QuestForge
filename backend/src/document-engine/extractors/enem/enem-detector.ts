@@ -330,7 +330,8 @@ export function inspectEnemStructure(
             add({ kind: 'EXAM_TITLE', strength: 'STRONG', locations: [location] });
           }
           const nature = readNature(heading);
-          if (nature) {
+          // Títulos de apoio em páginas internas podem ter a mesma forma que uma capa administrativa.
+          if (nature && (pageNumber === 1 || !incompatibleNatures.has(nature))) {
             natures.add(nature);
             hasBooklet ||= nature === 'EXAM';
             add({ kind: nature === 'EXAM' ? 'BOOKLET' : 'DOCUMENT_NATURE',

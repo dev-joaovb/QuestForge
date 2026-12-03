@@ -20,7 +20,7 @@ export { recognizeCrossPageContinuity } from './cross-page-policy.ts';
 export { CrossPageReconstructionError } from './cross-page.types.ts';
 export type {
   CrossPageAlternativeAnchor, CrossPageBoundary, CrossPageContinuityStrategy, CrossPageDiagnostic, CrossPageEvidence,
-  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPagePage, CrossPageQuestion, CrossPageQuestionAnchor,
+  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPagePage, CrossPageProvenance, CrossPageQuestion, CrossPageQuestionAnchor,
   CrossPageReconstruction, CrossPageStrategyContext, CrossPageTextPiece,
 } from './cross-page.types.ts';
 export { consolidatePdfSharedContexts } from './shared-context-consolidation.ts';

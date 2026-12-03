@@ -1,4 +1,5 @@
 import { indexCrossPages } from '../../segmentation/cross-page-input.ts';
+import { crossPageProvenance } from '../../segmentation/cross-page-reconstruction.ts';
 import { classifyPagePeriphery } from '../../segmentation/cross-page-periphery.ts';
 import { edgeSample, isIndependentSection } from '../../segmentation/cross-page-policy.ts';
 import { assessContextBoundary, canOwnContextLine, sameContextRun } from '../../segmentation/shared-context-layout.ts';
@@ -65,7 +66,7 @@ export function verifyObjectiveSource(source: SharedContextConsolidation, option
   });
   const original = indexCrossPages({ documentId: source.documentId, pages: pages.map(page => ({
     documentId: source.documentId, source: page.source,
-  })) });
+  })) }, crossPageProvenance(cross));
   classifyPagePeriphery(original);
   const canonicalByPage = new Map(original.map(page => [page.pageNumber, page]));
 
