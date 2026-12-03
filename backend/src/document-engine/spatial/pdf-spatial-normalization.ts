@@ -1,4 +1,4 @@
-import type { DocumentAffineTransform, DocumentPageGeometry } from '../contracts/index.ts';
+import type { BoundingBox, DocumentAffineTransform, DocumentDimensions, DocumentPageGeometry } from '../contracts/index.ts';
 import { documentPageGeometrySchema } from '../validators/document-geometry.schema.ts';
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../validators/document-validation-limits.ts';
 import { MAX_PDF_SPATIAL_RECORDS } from './pdf-spatial-limits.ts';
@@ -6,6 +6,7 @@ import {
   PdfSpatialNormalizationError,
   type NormalizedPdfSpatialDocument,
   type NormalizedPdfSpatialPage,
+  type NormalizedPdfTextBounds,
   type NormalizedPdfTextItem,
   type SpatialPoint,
 } from './pdf-spatial-normalization.types.ts';
@@ -228,6 +229,75 @@ function normalizePage(page: PdfSpatialPage, budget: ReturnType<typeof createBud
 /** Normaliza uma página isolada para consumo com retenção limitada. */
 export function normalizePdfSpatialPage(page: PdfSpatialPage): NormalizedPdfSpatialPage {
   return normalizePage(page, createBudget());
+}
+
+function samePoint(actual: SpatialPoint | undefined, expected: SpatialPoint): boolean {
+  return !!actual && Object.is(actual.x, expected.x) && Object.is(actual.y, expected.y);
+}
+
+function sameBox(actual: BoundingBox | null, expected: BoundingBox | null): boolean {
+  if (expected === null) return actual === null;
+  return !!actual && samePoint(actual, expected) &&
+    Object.is(actual.width, expected.width) && Object.is(actual.height, expected.height);
+}
+
+function sameDimensions(actual: DocumentDimensions | undefined, expected: DocumentDimensions): boolean {
+  return !!actual && actual.unit === expected.unit &&
+    Object.is(actual.width, expected.width) && Object.is(actual.height, expected.height);
+}
+
+function sameTransform(actual: DocumentAffineTransform, expected: DocumentAffineTransform): boolean {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every((value, index) => Object.is(actual[index], value));
+}
+
+function sameTextBounds(actual: NormalizedPdfTextBounds, expected: NormalizedPdfTextBounds): boolean {
+  switch (expected.kind) {
+    case 'DEGENERATE':
+      return actual?.kind === expected.kind;
+    case 'UNAVAILABLE':
+      return actual?.kind === expected.kind && actual.reason === expected.reason;
+    case 'APPROXIMATE': {
+      if (actual?.kind !== expected.kind || actual.visibility !== expected.visibility ||
+          actual.withinBoundaryTolerance !== expected.withinBoundaryTolerance ||
+          !sameBox(actual.visibleBounds, expected.visibleBounds) || !actual.unclippedBounds ||
+          !Array.isArray(actual.vertices) || actual.vertices.length !== expected.vertices.length) return false;
+      const bounds = expected.unclippedBounds;
+      return Object.is(actual.unclippedBounds.minX, bounds.minX) && Object.is(actual.unclippedBounds.minY, bounds.minY) &&
+        Object.is(actual.unclippedBounds.maxX, bounds.maxX) && Object.is(actual.unclippedBounds.maxY, bounds.maxY) &&
+        expected.vertices.every((point, index) => samePoint(actual.vertices[index], point));
+    }
+  }
+}
+
+function sameTextProjection(actual: NormalizedPdfTextItem, expected: NormalizedPdfTextItem): boolean {
+  const { baseline, orientation } = expected;
+  return actual.fontStyle === expected.fontStyle && samePoint(actual.position, expected.position) &&
+    (baseline === null ? actual.baseline === null : !!actual.baseline &&
+      samePoint(actual.baseline.start, baseline.start) && samePoint(actual.baseline.end, baseline.end)) &&
+    (orientation === null ? actual.orientation === null : !!actual.orientation &&
+      Object.is(actual.orientation.viewportAngle, orientation.viewportAngle)) &&
+    sameTextBounds(actual.bounds, expected.bounds);
+}
+
+/** Confere valores derivados pela normalização da captura original, independente da projeção recebida. */
+export function matchesCanonicalPdfSpatialPage(actual: NormalizedPdfSpatialPage, capture: PdfSpatialPage): boolean {
+  if (actual.source !== capture || actual.textItems.length !== capture.textItems.length) return false;
+  const expected = normalizePdfSpatialPage(capture);
+  const geometry = expected.geometry;
+  if (actual.geometry?.rotation !== geometry.rotation ||
+      !sameDimensions(actual.geometry.originalDimensions, geometry.originalDimensions) ||
+      !sameDimensions(actual.geometry.orientedDimensions, geometry.orientedDimensions) ||
+      !sameTransform(actual.geometry.sourceToNormalizedTransform, geometry.sourceToNormalizedTransform) ||
+      !sameTransform(actual.pdfUserToNormalizedTransform, expected.pdfUserToNormalizedTransform)) return false;
+
+  const remaining = new Map(expected.textItems.map(item => [item.source, item]));
+  for (const item of actual.textItems) {
+    const original = item && remaining.get(item.source);
+    if (!original || !sameTextProjection(item, original)) return false;
+    remaining.delete(item.source);
+  }
+  return remaining.size === 0;
 }
 
 /** Normaliza o documento em ordem, aplicando também os limites no agregado. */

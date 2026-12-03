@@ -9,10 +9,18 @@ import {
   isIndependentSection, readContinuityStrategy, recognizeCrossPageContinuity,
 } from './cross-page-policy.ts';
 import type { AlternativeMarkerMatch, AlternativeMarkerRecognizer, AlternativeTextPiece } from './alternative-reconstruction.types.ts';
+import { CrossPageReconstructionError } from './cross-page.types.ts';
 import type {
   CrossPageAlternativeAnchor, CrossPageBoundary, CrossPageContinuityStrategy, CrossPageDiagnostic, CrossPageEvidence,
-  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPageQuestion, CrossPageReconstruction, CrossPageTextPiece,
+  CrossPageInput, CrossPageLine, CrossPageOwner, CrossPageProvenance, CrossPageQuestion, CrossPageReconstruction, CrossPageTextPiece,
 } from './cross-page.types.ts';
+
+const provenanceByResult = new WeakMap<CrossPageReconstruction, CrossPageProvenance>();
+
+/** Mantém o contexto do ingresso na revalidação, fora dos campos do resultado. */
+export function crossPageProvenance(result: CrossPageReconstruction): CrossPageProvenance | undefined {
+  return provenanceByResult.get(result);
+}
 
 type Line = IndexedCrossPage['lines'][number];
 type Position = { readonly line: Line; readonly piece: CrossPageTextPiece };
@@ -149,8 +157,11 @@ export function reconstructPdfCrossPageQuestions(
   input: CrossPageInput,
   strategy: CrossPageContinuityStrategy = recognizeCrossPageContinuity,
   recognizeAlternative: AlternativeMarkerRecognizer = recognizeMinimalAlternativeMarker,
+  provenance?: CrossPageProvenance,
 ): CrossPageReconstruction {
-  const pages = indexCrossPages(input);
+  if (provenance && provenance.size > LIMITS.MAX_PAGES) throw new CrossPageReconstructionError('LIMIT_EXCEEDED');
+  const expected = provenance && new Map(provenance);
+  const pages = indexCrossPages(input, expected);
   classifyPagePeriphery(pages);
   const questions: Question[] = [];
   const boundaries: CrossPageBoundary[] = [];
@@ -360,5 +371,7 @@ export function reconstructPdfCrossPageQuestions(
     }
   }
   finishOption(cursor?.option);
-  return { documentId: input.documentId, pages, questions, boundaries, diagnostics, omittedDiagnosticCount };
+  const result = { documentId: input.documentId, pages, questions, boundaries, diagnostics, omittedDiagnosticCount };
+  if (expected) provenanceByResult.set(result, expected);
+  return result;
 }

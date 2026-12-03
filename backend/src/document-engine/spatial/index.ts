@@ -33,6 +33,7 @@ export type {
   ReconstructedPdfTextGeometry,
   ReconstructedPdfTextLine,
   ReconstructedPdfTextPage,
+  RepresentedPdfTextItem,
   UnassignedPdfTextReason,
 } from './pdf-text-reconstruction.types.ts';
 export { reconstructPdfReadingOrder } from './pdf-reading-order.ts';

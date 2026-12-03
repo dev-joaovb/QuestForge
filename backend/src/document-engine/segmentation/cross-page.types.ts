@@ -1,3 +1,4 @@
+import type { PdfSpatialPage } from '../spatial/pdf-spatial.types.ts';
 import type { AlternativeMarkerMatch, AlternativeReconstruction, AlternativeReconstructionPage } from './alternative-reconstruction.types.ts';
 import type { QuestionLineUnit, QuestionSegmentEnd, QuestionTextRange } from './question-segmentation.types.ts';
 
@@ -9,6 +10,13 @@ export interface CrossPageInput {
     readonly source: AlternativeReconstructionPage;
   }[];
 }
+
+/**
+ * Contexto do chamador, separado da entrada a validar e indexado pelo número da página.
+ * Fluxos de captura fornecem as páginas originais. null autoriza uma página genuinamente legada.
+ * A ausência do contexto conserva a chamada histórica e não comprova procedência de captura.
+ */
+export type CrossPageProvenance = ReadonlyMap<number, PdfSpatialPage | null>;
 
 export interface CrossPageQuestionAnchor {
   readonly pageNumber: number;

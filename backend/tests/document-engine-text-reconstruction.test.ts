@@ -7,11 +7,13 @@ import {
   normalizePdfSpatialPage,
   PdfSpatialCapture,
   PdfTextReconstructionError,
+  reconstructPdfReadingOrder,
   reconstructPdfSpatialTextPage,
   type NormalizedPdfSpatialPage,
   type PdfSpatialPage,
   type PdfSpatialTextItem,
 } from '../src/document-engine/spatial/index.ts';
+import { recognizeMinimalQuestionMarker, segmentPdfQuestions } from '../src/document-engine/segmentation/index.ts';
 import { buildPdfFromTextStreams, buildRotatedCroppedPdf } from './helpers/pdf-test.helper.ts';
 
 interface Fragment {
@@ -358,6 +360,135 @@ describe('integridade e limites', () => {
     expect(() => reconstructPdfSpatialTextPage({ ...page, textItems: [{
       ...item, source: { ...item.source, text: 'a'.repeat(10_000_001) },
     }] })).toThrow(expect.objectContaining({ code: 'LIMIT_EXCEEDED' }));
+  });
+});
+
+describe('coincidências estritas na reconstrução espacial', () => {
+  const marker = { x: 20, y: 40, text: 'QUESTÃO 01', width: 85 };
+
+  function checkConservation(page: NormalizedPdfSpatialPage, expected: readonly (readonly [number, number])[]) {
+    const result = reconstructPdfSpatialTextPage(page);
+    const represented = result.represented ?? [];
+    expect(represented.map(({ item, representative }) => [
+      item.source.sourceIndex, representative.source.sourceIndex,
+    ])).toEqual(expected);
+    expect(result.source).toBe(page);
+    const materialized = result.lines.flatMap(line => line.items);
+    const indices = new Set(materialized.map(item => item.source.sourceIndex));
+    for (const { item, representative } of represented) {
+      expect(indices.has(item.source.sourceIndex)).toBe(false);
+      expect(materialized).toContain(representative);
+    }
+    const reconciled = [...materialized, ...result.unassigned.map(entry => entry.item),
+      ...represented.map(({ item }) => item)];
+    expect(new Set(reconciled)).toEqual(new Set(page.textItems));
+    expect(reconciled).toHaveLength(page.textItems.length);
+    return result;
+  }
+
+  it('conserva três ocorrências e grupos independentes com representantes determinísticos', () => {
+    const other = { ...marker, text: 'Outro grupo', y: 90 };
+    const unaffected = { ...marker, text: 'Linha independente', y: 130 };
+    const page = makePage([marker, marker, marker, other, other, unaffected]);
+    const before = structuredClone(page);
+    const expected = [[1, 0], [2, 0], [4, 3]] as const;
+    const reconstructed = checkConservation(page, expected);
+    const permuted = checkConservation({ ...page, textItems: [...page.textItems].reverse() }, expected);
+    expect(reconstructed.lines.map(line => [line.id, line.text])).toEqual([
+      ['p1-l0', marker.text], ['p1-l3', other.text], ['p1-l5', unaffected.text],
+    ]);
+    expect(permuted.lines).toEqual(reconstructed.lines);
+    expect(permuted.blocks).toEqual(reconstructed.blocks);
+    expect(page).toEqual(before);
+    const large = makePage(Array.from({ length: 2000 }, () => marker));
+    const largeResult = reconstructPdfSpatialTextPage(large);
+    expect(largeResult.represented).toHaveLength(1999);
+    expect(largeResult.lines.map(line => line.text)).toEqual([marker.text]);
+  });
+
+  it.each([
+    ['deslocamento mínimo', [{ ...marker, x: marker.x + 0.000001 }, marker]],
+    ['fonte ausente', [{ ...marker, missingFont: true }, { ...marker, missingFont: true }]],
+    ['transformação', [{ ...marker, shear: 0.01 }, marker]],
+    ['direção', [{ ...marker, direction: 'rtl' as const }, marker]],
+    ['orientação', [{ ...marker, angle: Math.PI / 2 }, marker]],
+    ['rotação coincidente', Array.from({ length: 2 }, () => ({ ...marker, angle: Math.PI / 2 }))],
+    ['fim de linha distinto', [{ ...marker, hasEOL: true }, marker]],
+    ['fim de linha repetido', Array.from({ length: 2 }, () => ({ ...marker, hasEOL: true }))],
+    ['texto distinto', [{ ...marker, text: 'QUESTÃO 02' }, marker]],
+    ['outra altura', [{ ...marker, y: 90 }, marker]],
+    ['lacuna de índices', [marker, { ...marker, sourceIndex: 2 }]],
+    ['item interveniente', [marker, { ...marker, text: 'Outra linha', y: 100 }, marker]],
+    ['geometria degenerada', Array.from({ length: 2 }, () => ({ ...marker, width: 0 }))],
+    ['acentos', [{ ...marker, text: 'é' }, { ...marker, text: 'e\u0301' }]],
+    ['ligadura', [{ ...marker, text: 'ﬁ' }, { ...marker, text: 'fi' }]],
+    ['símbolos', [{ ...marker, text: '−' }, { ...marker, text: '=' }]],
+  ] satisfies [string, readonly Fragment[]][])('abstém-se em %s', (_name, fragments) => {
+    checkConservation(makePage(fragments), []);
+  });
+
+  it('compara a identidade de fonte, exige proveniência e conserva geometria não finita como não atribuída', () => {
+    const page = makePage([marker, marker]);
+    const [first, second] = page.textItems;
+    const secondSource = { ...second.source, fontName: 'f2' };
+    const secondStyle = { ...page.source.fontStyles[0], fontName: 'f2' };
+    const distinctFont = normalizePdfSpatialPage({
+      ...page.source, textItems: [first.source, secondSource], fontStyles: [...page.source.fontStyles.slice(0, 1), secondStyle],
+    });
+    checkConservation(distinctFont, []);
+    checkConservation({ ...page, textItems: [first, { ...second, source: { ...second.source } }] }, []);
+    const unavailable = { ...second, baseline: { start: { x: Infinity, y: 0 }, end: { x: Infinity, y: 1 } } };
+    expect(checkConservation({ ...page, textItems: [first, unavailable] }, []).unassigned[0].item).toBe(unavailable);
+    expect(checkConservation(makePage([marker], { pageNumber: 2 }), []).lines[0].id).toBe('p2-l0');
+  });
+
+  it('mantém o separador explícito e os intervalos UTF-16 após um caractere suplementar', () => {
+    const fragment = { x: 100, y: 40, text: '𐐀', width: 12 };
+    const page = makePage([
+      { ...marker, text: 'QUESTÃO 01.', width: 75 }, { x: 96, y: 40, text: ' ', width: 3, height: 0 },
+      fragment, fragment, { ...fragment, text: 'e\u0301', x: 112 },
+    ]);
+    const result = checkConservation(page, [[3, 2]]);
+    const [line] = result.lines;
+    expect(line.text).toBe('QUESTÃO 01. 𐐀e\u0301');
+    expect(line.items.map(item => item.source.sourceIndex)).toEqual([0, 1, 2, 4]);
+    expect(line.separators.map(separator => separator.kind)).toEqual([
+      'EXPLICIT_WHITESPACE', 'EXPLICIT_WHITESPACE', 'CONTIGUOUS',
+    ]);
+    const start = line.text.indexOf('𐐀');
+    expect(line.text.slice(start, start + 2)).toBe('𐐀');
+    const [question] = segmentPdfQuestions(reconstructPdfReadingOrder(result), recognizeMinimalQuestionMarker).segments;
+    expect(question.marker.unit.line).toBe(line);
+    expect(line.text.slice(question.marker.range.start, question.marker.range.end)).toBe('QUESTÃO 01.');
+    const body = question.units[0].range;
+    expect(line.text.slice(body.start, body.end)).toBe(line.text);
+  });
+
+  it('recupera o marcador quando a duplicidade está na coluna oposta e conserva um conflito distinto', () => {
+    const right = { x: 170, y: 40, text: 'Texto direito', width: 100 };
+    const fragments = [
+      marker, { ...marker, y: 52, text: 'Continua esquerda' }, right, right,
+      { ...right, y: 52, text: 'Continua direita' },
+    ];
+    const resolved = reconstructPdfReadingOrder(checkConservation(makePage(fragments), [[3, 2]]));
+    expect(resolved.kind).toBe('MULTIPLE_COLUMNS');
+    expect(segmentPdfQuestions(resolved, recognizeMinimalQuestionMarker).segments).toHaveLength(1);
+    const conflicting = reconstructPdfReadingOrder(checkConservation(makePage([
+      ...fragments, { ...right, text: 'Conteúdo divergente' },
+    ]), [[3, 2]]));
+    expect(conflicting.kind).toBe('AMBIGUOUS');
+    expect(conflicting.unresolved.some(entry => entry.reason === 'OVERLAPPING_BLOCKS')).toBe(true);
+    expect(segmentPdfQuestions(conflicting, recognizeMinimalQuestionMarker).segments).toHaveLength(0);
+  });
+
+  it('consolida duas operações de texto emitidas separadamente pelo PDF.js', async () => {
+    const command = '1 0 0 1 65 710 Tm (Questao 001. Inicio.) Tj';
+    const captured = await new PdfSpatialCapture().capture(buildPdfFromTextStreams([`BT /F1 12 Tf ${command} ${command} ET`]));
+    const [page] = normalizePdfSpatialDocument(captured).pages;
+    expect(captured.pages[0].textItems).toHaveLength(2);
+    const result = checkConservation(page, [[1, 0]]);
+    expect(result.lines.map(line => line.text)).toEqual(['Questao 001. Inicio.']);
+    expect(reconstructPdfReadingOrder(result).kind).toBe('SINGLE_COLUMN');
   });
 });
 

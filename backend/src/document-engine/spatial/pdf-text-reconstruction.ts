@@ -85,6 +85,88 @@ function measureItem(
   return { ...metrics, height: textHeight, vertices, direction: source.direction };
 }
 
+function orderBySourceIndex(items: readonly NormalizedPdfTextItem[]): NormalizedPdfTextItem[] {
+  return [...items].sort((first, second) => first.source.sourceIndex - second.source.sourceIndex);
+}
+
+function coincidenceGeometry(item: NormalizedPdfTextItem): readonly number[] | null {
+  const { source, bounds, position, baseline, fontStyle, orientation } = item;
+  if (bounds.kind !== 'APPROXIMATE' || bounds.visibility !== 'INSIDE' ||
+      bounds.withinBoundaryTolerance !== false || !bounds.visibleBounds || !position || !baseline?.start || !baseline.end ||
+      !bounds.unclippedBounds || !Array.isArray(bounds.vertices) || bounds.vertices.length !== 4 ||
+      !bounds.vertices[0] || !bounds.vertices[1] || !bounds.vertices[2] || !bounds.vertices[3] ||
+      orientation?.viewportAngle !== 0 || !Array.isArray(source.transform) || source.transform.length !== 6 ||
+      !Array.isArray(source.origin) || source.origin.length !== 2 ||
+      !positive(source.transform[0]) || source.transform[1] !== 0 ||
+      source.transform[2] !== 0 || !positive(source.transform[3]) ||
+      !positive(source.width) || !positive(source.height) ||
+      !fontStyle || fontStyle.vertical !== false || fontStyle.fontName !== source.fontName ||
+      !fontStyle.fontName || !fontStyle.fontFamily || fontStyle.ascent === null || fontStyle.descent === null) {
+    return null;
+  }
+  const { x, y, width, height } = bounds.visibleBounds;
+  const { minX, minY, maxX, maxY } = bounds.unclippedBounds;
+  if (!positive(width) || !positive(height) || maxX <= minX || maxY <= minY) {
+    return null;
+  }
+  const values = [
+    ...source.transform, ...source.origin, source.width, source.height,
+    fontStyle.ascent, fontStyle.descent, position.x, position.y,
+    baseline.start.x, baseline.start.y, baseline.end.x, baseline.end.y,
+    ...bounds.vertices.flatMap(point => [point.x, point.y]),
+    minX, minY, maxX, maxY, x, y, width, height,
+  ];
+  return values.every(Number.isFinite) ? values : null;
+}
+
+/**
+ * A reconstrução e a validação de continuidade usam o mesmo critério.
+ * Cada ocorrência redundante aponta diretamente ao primeiro item do grupo.
+ * Uma lacuna na sequência pode representar conteúdo marcado não capturado.
+ */
+export function findCoincidentTextRepresentatives(
+  page: NormalizedPdfSpatialPage,
+  itemsBySource = orderBySourceIndex(page.textItems),
+): ReadonlyMap<NormalizedPdfTextItem, NormalizedPdfTextItem> {
+  const representatives = new Map<NormalizedPdfTextItem, NormalizedPdfTextItem>();
+  if (!Array.isArray(page.source.textItems) || !Array.isArray(page.source.fontStyles)) return representatives;
+  const { width, height } = page.geometry.orientedDimensions;
+  const { pageNumber, userSpace } = page.source;
+  let captured: Map<NormalizedPdfTextItem['source'], number> | undefined;
+  let capturedStyles: ReadonlySet<NormalizedPdfTextItem['fontStyle']> | undefined;
+  let previous: NormalizedPdfTextItem | undefined;
+  let representative: { item: NormalizedPdfTextItem; geometry: readonly number[] } | undefined;
+  for (const item of itemsBySource) {
+    const adjacent = previous;
+    previous = item;
+    const { source } = item;
+    if (adjacent && source.sourceIndex === adjacent.source.sourceIndex + 1 &&
+        source.pageNumber === pageNumber && adjacent.source.pageNumber === pageNumber &&
+        source.text === adjacent.source.text && /[^\s\p{Cf}]/u.test(source.text) &&
+        !/[\p{Cc}\u2028\u2029]/u.test(source.text) &&
+        !source.hasEOL && !adjacent.source.hasEOL && source.direction === adjacent.source.direction &&
+        source.direction !== 'ttb' && source.fontName === adjacent.source.fontName &&
+        item.fontStyle && item.fontStyle === adjacent.fontStyle) {
+      captured ??= new Map(page.source.textItems.map((original, index) => [original, index]));
+      capturedStyles ??= new Set(page.source.fontStyles);
+      const capturedIndex = captured.get(adjacent.source);
+      const geometry = coincidenceGeometry(item);
+      const priorGeometry = representative?.geometry ?? coincidenceGeometry(adjacent);
+      if (geometry && priorGeometry && geometry.length === priorGeometry.length &&
+          geometry.every((value, index) => Object.is(value, priorGeometry[index])) &&
+          capturedIndex !== undefined && captured.get(source) === capturedIndex + 1 &&
+          capturedStyles.has(item.fontStyle) &&
+          (representative || typeof measureItem(adjacent, width, height, userSpace.userUnit) !== 'string')) {
+        representative ??= { item: adjacent, geometry: priorGeometry };
+        representatives.set(item, representative.item);
+        continue;
+      }
+    }
+    representative = undefined;
+  }
+  return representatives;
+}
+
 function addToGroup<T>(groups: Map<number, T[]>, angle: number, value: T): void {
   const key = angleBucket(angle);
   const group = groups.get(key);
@@ -100,6 +182,19 @@ function addToGroup<T>(groups: Map<number, T[]>, angle: number, value: T): void 
  * Ordenações O(n log n), buscas limitadas por célula e memória O(n + texto).
  */
 export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): ReconstructedPdfTextPage {
+  return reconstructTextPage(page);
+}
+
+/** Reexecuta somente a materialização, usando as relações já validadas pelo consumidor. */
+export function replayPdfTextMaterialization(
+  page: NormalizedPdfSpatialPage, represented: ReadonlySet<NormalizedPdfTextItem>,
+): Pick<ReconstructedPdfTextPage, 'lines' | 'unassigned'> {
+  return reconstructTextPage(page, represented);
+}
+
+function reconstructTextPage(
+  page: NormalizedPdfSpatialPage, represented?: ReadonlySet<NormalizedPdfTextItem>,
+): ReconstructedPdfTextPage {
   const pageNumber = page?.source?.pageNumber;
   const dimensions = page?.geometry?.orientedDimensions;
   const userUnit = page?.source?.userSpace?.userUnit;
@@ -115,7 +210,7 @@ export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): R
   let characters = 0;
   for (const item of page.textItems) {
     const source = item?.source;
-    if (!source || source.pageNumber !== pageNumber || !Number.isSafeInteger(source.sourceIndex) ||
+    if (!source || !item.bounds || source.pageNumber !== pageNumber || !Number.isSafeInteger(source.sourceIndex) ||
         source.sourceIndex < 0 || typeof source.text !== 'string' || typeof source.hasEOL !== 'boolean' ||
         (source.direction !== 'ltr' && source.direction !== 'rtl' && source.direction !== 'ttb')) {
       throw new PdfTextReconstructionError('INVALID_ITEM');
@@ -129,6 +224,7 @@ export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): R
   const diagnostics: PdfTextReconstructionDiagnostic[] = [];
   let omittedDiagnosticCount = 0;
   const report: ReportReconstructionDiagnostic = (code, sourceIndex, lineId) => {
+    if (represented) return;
     if (diagnostics.length < LIMITS.MAX_VALIDATION_DIAGNOSTICS) {
       diagnostics.push({ code, sourceIndex, ...(lineId === undefined ? {} : { lineId }) });
     } else {
@@ -140,13 +236,18 @@ export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): R
   const markerGroups = new Map<number, MeasuredBaseline[]>();
   const markers: MeasuredBaseline[] = [];
   const unassigned: { item: NormalizedPdfTextItem; reason: UnassignedPdfTextReason }[] = [];
+  const itemsBySource = orderBySourceIndex(page.textItems);
+  const coincident = represented ? undefined : findCoincidentTextRepresentatives(page, itemsBySource);
   let previousIndex = -1;
-  for (const item of [...page.textItems].sort((first, second) => first.source.sourceIndex - second.source.sourceIndex)) {
+  for (const item of itemsBySource) {
     const sourceIndex = item.source.sourceIndex;
     if (sourceIndex === previousIndex) {
       throw new PdfTextReconstructionError('INVALID_ITEM');
     }
     previousIndex = sourceIndex;
+    if (represented?.has(item) || coincident?.has(item)) {
+      continue;
+    }
     // O PDF.js pode emitir um espaço com avanço real e altura zero.
     // Candidatos assim não ganham altura nem caixa em nenhuma etapa.
     const { source } = item;
@@ -187,8 +288,10 @@ export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): R
     for (const line of groupLines) {
       lines.push(line);
     }
-    for (const block of reconstructTextBlocks(groupLines, pageNumber, report)) {
-      blocks.push(block);
+    if (!represented) {
+      for (const block of reconstructTextBlocks(groupLines, pageNumber, report)) {
+        blocks.push(block);
+      }
     }
   }
   for (const marker of markers) {
@@ -200,6 +303,7 @@ export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): R
   }
   return {
     source: page, pageNumber, diagnostics, omittedDiagnosticCount,
+    ...(coincident?.size ? { represented: Array.from(coincident, ([item, representative]) => ({ item, representative })) } : {}),
     unassigned: unassigned.sort((a, b) => a.item.source.sourceIndex - b.item.source.sourceIndex),
     lines: lines.sort((first, second) => first.sourceIndex - second.sourceIndex).map(entry => entry.line),
     blocks: blocks.sort((first, second) => first.sourceIndex - second.sourceIndex).map(entry => entry.block),

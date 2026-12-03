@@ -200,6 +200,12 @@ describe('natureza observada e proveniência', () => {
     const result = detection('APOSTILA DE PREPARAÇÃO', 'ENEM', 'CADERNO DE QUESTÕES', languages, ...questions);
     expect(result).toMatchObject({ nature: 'CONFLICTING', detection: { status: 'POSSIBLE_MATCH' } });
   });
+
+  it('não atribui a natureza do documento a um título de apoio em página interna', () => {
+    const result = detectEnemStructure(synthetic([languages], ['MANUAL DE ORIENTAÇÃO', 'Texto de apoio.']));
+    expect(result.detection.status).toBe('POSSIBLE_MATCH');
+    expect(result.diagnostics.some(item => item.code === 'NON_EXAM_NATURE')).toBe(false);
+  });
 });
 
 describe('estratégias, seções e integridade', () => {
