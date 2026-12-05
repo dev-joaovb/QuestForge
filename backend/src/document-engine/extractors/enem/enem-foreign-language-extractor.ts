@@ -3,8 +3,8 @@ import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../../validators/document-
 import { enemLocation } from './enem-detection-input.ts';
 import { EnemDetectionError, type EnemLanguage } from './enem-detection.types.ts';
 import { languageEvidence } from './enem-foreign-language-evidence.ts';
-import { objectiveStructure, reconstructEnemObjective } from './enem-objective-extractor.ts';
-import { effectiveExplicitEnds } from './enem-objective-source.ts';
+import { objectiveStructure, reconstructEnemObjectiveWithLocality } from './enem-objective-extractor.ts';
+import { crossesEnemBarrier, effectiveExplicitEnds } from './enem-objective-source.ts';
 import {
   continuesLanguageSection, endsQuestionAtNextPage, hasSectionReadingOrder, isSectionPeriphery,
 } from './enem-section-boundary.ts';
@@ -79,7 +79,7 @@ export function extractEnemForeignLanguage(
   source: SharedContextConsolidation, options: EnemObjectiveExtractionOptions = {},
 ): EnemForeignLanguageExtraction {
   const sections = new Map<string, 'AREA' | 'ESSAY'>();
-  const objective = reconstructEnemObjective(source, options, evidence => {
+  const { objective, localBarriers } = reconstructEnemObjectiveWithLocality(source, options, evidence => {
     const { kind } = evidence;
     if (kind === 'AREA' || kind === 'ESSAY') {
       const { pageNumber, lineId } = evidence.locations[0];
@@ -125,8 +125,12 @@ export function extractEnemForeignLanguage(
     const inherited = active;
     const predecessor = previous;
     close({ reason: 'PAGE_BOUNDARY', boundary });
-    const unpositioned = !hasSectionReadingOrder(page);
+    const wholePageOrder = hasSectionReadingOrder(page);
     const segmentation = page.source.source;
+    const localized = localBarriers.has(segmentation.pageNumber);
+    const unpositioned = !localized && !wholePageOrder;
+    let previousContent: SharedContextLine | undefined;
+    let spatialSuspension = false;
     const ends = effectiveExplicitEnds(page);
     const ambiguous = new Set(segmentation.ambiguous.flatMap(item => item.kind === 'LINE' ? [item.unit.line] : []));
     let canReferToPriorScope = !!inherited && !!predecessor && boundary?.decision === 'CONTINUED' &&
@@ -134,17 +138,27 @@ export function extractEnemForeignLanguage(
     const penultimateAnchor = inherited?.anchors.at(-2);
     const penultimate = penultimateAnchor && questions.get(penultimateAnchor);
     // Uma sucessão já corroborada na origem sustenta a seção, mesmo sem extensão de texto.
-    let sectionBridge = !unpositioned && !!inherited && resolution(inherited) === 'RESOLVED' &&
+    let sectionBridge = wholePageOrder && !!inherited && resolution(inherited) === 'RESOLVED' &&
       !!predecessor && penultimate?.number != null && predecessor.number === penultimate.number + 1 &&
       !!boundary && endsQuestionAtNextPage(boundary, predecessor.anchor);
 
     for (const line of page.lines) {
       const { pageNumber, id } = line.unit.line;
+      if (localized && !isSectionPeriphery(line)) {
+        if ((active || pending) && previousContent &&
+            crossesEnemBarrier(localBarriers, previousContent.unit, line.unit)) {
+          close({ reason: 'SUSPENSION', location: enemLocation(line) });
+          canReferToPriorScope = sectionBridge = false;
+          spatialSuspension = true;
+        }
+        previousContent = line;
+      }
       const section = sections.get(pageNumber + ':' + id);
       if (ends.has(line.unit.line) || section || ambiguous.has(line.unit.line)) {
         const location = enemLocation(line);
         close({ reason: ends.has(line.unit.line) ? 'EXPLICIT_END' : section ? 'SECTION' : 'SUSPENSION', location });
         canReferToPriorScope = sectionBridge = false;
+        if (ends.has(line.unit.line) || section) spatialSuspension = false;
         continue;
       }
 
@@ -156,6 +170,10 @@ export function extractEnemForeignLanguage(
           close({ reason: 'NEW_SCOPE', location: cue.location });
           pending = start(cue);
         }
+        if (localized && crossesEnemBarrier(localBarriers, line.unit, line.unit)) {
+          pending.issues.add('UNRELIABLE_ORDER');
+        }
+        spatialSuspension = false;
         approach = line;
         continue;
       }
@@ -193,7 +211,7 @@ export function extractEnemForeignLanguage(
       const ownedChange = !!ownedLabel && !!previous && !!active &&
         compatibleFragments(ownedLabel.location.source, line) && ownedLabel.language !== null &&
         !active.languages.has(ownedLabel.language) && previous.number !== null && question.number <= previous.number;
-      const suspended = laneChanged || interrupted || (!active && !pending && canReferToPriorScope);
+      const suspended = spatialSuspension || laneChanged || interrupted || (!active && !pending && canReferToPriorScope);
       if (pending && approach && compatibleFragments(approach, line)) {
         active = pending;
         if (unpositioned) active.issues.add('UNRELIABLE_ORDER');
@@ -231,6 +249,7 @@ export function extractEnemForeignLanguage(
       previous = active ? question : undefined;
       approach = pending = ownedLabel = undefined;
       canReferToPriorScope = sectionBridge = false;
+      spatialSuspension = false;
     }
   }
   close({ reason: 'DOCUMENT_END' });

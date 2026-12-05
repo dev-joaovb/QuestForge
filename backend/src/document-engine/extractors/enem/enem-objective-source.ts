@@ -1,20 +1,35 @@
-import { indexCrossPages } from '../../segmentation/cross-page-input.ts';
-import { crossPageProvenance } from '../../segmentation/cross-page-reconstruction.ts';
+import { indexCrossPages, type IndexedCrossPage } from '../../segmentation/cross-page-input.ts';
+import {
+  crossPageProvenance, hasReliableOrder, initialQuestionEnding, lastPositions, questionEndingAtStop, readPrefix,
+} from '../../segmentation/cross-page-reconstruction.ts';
 import { classifyPagePeriphery } from '../../segmentation/cross-page-periphery.ts';
 import { edgeSample, isIndependentSection } from '../../segmentation/cross-page-policy.ts';
-import { assessContextBoundary, canOwnContextLine, sameContextRun } from '../../segmentation/shared-context-layout.ts';
+import {
+  assessContextBoundary, canOwnContextLine, contextTransitionBlocked, sameContextRun,
+} from '../../segmentation/shared-context-layout.ts';
 import { readSharedContextRecognition, recognizeSharedContext } from '../../segmentation/shared-context-recognizer.ts';
-import { inspectSharedContextInput, isUtf16Boundary, type ContextLine } from '../../segmentation/shared-context-input.ts';
+import { inspectSharedContextInput, isUtf16Boundary, type ContextLine, type ContextPage } from '../../segmentation/shared-context-input.ts';
+import type { QuestionLineUnit } from '../../segmentation/question-segmentation.types.ts';
 import {
   MAX_SHARED_CONTEXT_ASSOCIATIONS, MAX_SHARED_CONTEXT_TARGETS, parseContextReference,
 } from '../../segmentation/shared-context-references.ts';
 import type {
-  CrossPageOwner, CrossPageQuestion, QuestionTextRange, SharedContextConsolidation, SharedContextLocation, SharedContextTarget,
+  CrossPageBoundary, CrossPageOwner, CrossPageQuestion, QuestionTextRange, SharedContextConsolidation, SharedContextLocation,
+  SharedContextTarget,
 } from '../../segmentation/index.ts';
 import { MAX_PDF_SPATIAL_RECORDS } from '../../spatial/pdf-spatial-limits.ts';
 import { EnemDetectionError } from './enem-detection.types.ts';
-import { hasObjectiveBoundaryStop, validObjectivePrefix, type ObjectiveContinuationOrigin } from './enem-objective-continuation.ts';
+import { recognizeEnemQuestionMarker } from './enem-markers.ts';
+import { validObjectivePrefix, type ObjectiveContinuationOrigin } from './enem-objective-continuation.ts';
 import type { EnemObjectiveExtractionOptions } from './enem-objective.types.ts';
+
+export type EnemLocalBarriers = ReadonlyMap<number, NonNullable<ContextPage['localBarriers']>>;
+
+export function crossesEnemBarrier(barriers: EnemLocalBarriers, previous: QuestionLineUnit, current: QuestionLineUnit): boolean {
+  return previous.line.pageNumber === current.line.pageNumber &&
+    (barriers.get(current.line.pageNumber)?.crossesLocatedBarrier(previous.line, current.line,
+      previous.entry !== current.entry) ?? false);
+}
 
 function invalid(): never {
   throw new EnemDetectionError('INVALID_INPUT');
@@ -58,21 +73,82 @@ const blockedContinuation = new Set([
   'INDEPENDENT_SECTION', 'EXPLICIT_END', 'AMBIGUOUS_PREFIX', 'INVALID_STRATEGY',
 ]);
 
-/** Confere as camadas efetivas sem executar novamente as estratégias de segmentação. */
+/** Conferência do cursor e dos eventos terminais, sem reexecutar a estratégia de continuidade. */
+function verifyQuestionEndings(
+  pages: readonly IndexedCrossPage[],
+  questions: ReadonlyMap<CrossPageQuestion['original'], CrossPageQuestion>,
+  boundaries: ReadonlyMap<number, CrossPageBoundary>,
+): void {
+  const endings = new Map<CrossPageQuestion, ReturnType<typeof initialQuestionEnding>>();
+  let cursor: CrossPageQuestion | undefined;
+  let lastOrigin = false;
+  for (const [index, page] of pages.entries()) {
+    const previous = pages[index - 1];
+    if (previous) {
+      const boundary = boundaries.get(page.pageNumber)!;
+      if (boundary.question !== (cursor?.anchor ?? null)) invalid();
+      if (cursor) {
+        const ending = endings.get(cursor)!;
+        if (ending.continuation === 'POSSIBLE') {
+          if (boundary.suspension) invalid();
+          if (boundary.decision === 'CONTINUED') {
+            const stop = boundary.prefixStop;
+            if (!lastOrigin) invalid();
+            if (stop) {
+              endings.set(cursor, questionEndingAtStop(stop));
+              cursor = undefined;
+            }
+          } else {
+            if (boundary.prefixStop) invalid();
+            const prefix = lastOrigin && page.pageNumber === previous.pageNumber + 1 &&
+              hasReliableOrder(previous) && hasReliableOrder(page) ? readPrefix(page) : undefined;
+            const stop = prefix && (prefix.stop === 'NEW_QUESTION' || prefix.stop === 'EXPLICIT_END') &&
+              !prefix.lines.some(({ line }) => /\S/u.test(line.unit.line.text)) ? prefix.stop : undefined;
+            const closing = boundary.evidence.filter(item => item === 'NEW_QUESTION' || item === 'EXPLICIT_END');
+            if (stop ? boundary.decision !== 'REJECTED' || closing.length !== 1 || closing[0] !== stop : closing.length) invalid();
+            endings.set(cursor, questionEndingAtStop(stop));
+            cursor = undefined;
+          }
+        } else {
+          const sourceEnd = cursor.original.source.end;
+          const suspension = page.pageNumber === previous.pageNumber + 1 && sourceEnd.continuation === 'UNDETERMINED'
+            ? sourceEnd.reason : undefined;
+          if (boundary.decision === 'CONTINUED' || boundary.prefixStop || boundary.suspension !== suspension ||
+              (suspension && !boundary.evidence.includes('SUSPENDED'))) invalid();
+          cursor = undefined;
+        }
+      } else if (boundary.suspension || boundary.prefixStop || boundary.decision === 'CONTINUED') invalid();
+    }
+    const positions = lastPositions(page);
+    for (const { original, anchor } of page.questions) {
+      const question = questions.get(original);
+      if (!question || endings.has(question)) invalid();
+      const origin = positions.get(anchor);
+      endings.set(question, initialQuestionEnding(original, origin?.piece.owner));
+      cursor = question;
+      lastOrigin = !!origin;
+    }
+  }
+  if (endings.size !== questions.size) invalid();
+  for (const [question, ending] of endings) {
+    if (question.end !== ending.end || question.continuation !== ending.continuation) invalid();
+  }
+}
+
 export function verifyObjectiveSource(source: SharedContextConsolidation, options: EnemObjectiveExtractionOptions) {
   const cross = source.source;
-  const { records, pages, numbers, scopes, linePositions } = inspectSharedContextInput(cross, {
+  const { records, pages, numbers, scopes, linePositions, contextTargetOutsideLocalOrder } = inspectSharedContextInput(cross, {
     expectedDocumentId: source.documentId, questionScopes: options.questionScopes,
   });
   const original = indexCrossPages({ documentId: source.documentId, pages: pages.map(page => ({
     documentId: source.documentId, source: page.source,
-  })) }, crossPageProvenance(cross));
+  })) }, crossPageProvenance(cross), recognizeEnemQuestionMarker);
   classifyPagePeriphery(original);
-  const canonicalByPage = new Map(original.map(page => [page.pageNumber, page]));
 
   const extensions = new Map<number, { question: CrossPageQuestion; start: number; end: number }>();
   const questions = new Map(cross.questions.map(question => [question.original, question]));
   const boundaries = new Map(cross.boundaries.map(boundary => [boundary.toPage, boundary]));
+  verifyQuestionEndings(original, questions, boundaries);
   for (const question of cross.questions) {
     let previous = question.anchor.pageNumber;
     if (!Array.isArray(question.extensions)) invalid();
@@ -90,24 +166,6 @@ export function verifyObjectiveSource(source: SharedContextConsolidation, option
           startLine < 0 || endLine <= startLine || extensions.has(pageNumber)) invalid();
       extensions.set(pageNumber, { question, start: startLine, end: endLine });
       previous = pageNumber;
-    }
-    const incoming = question.extensions.length ? boundaries.get(previous) : undefined;
-    const outgoing = boundaries.get(previous + 1);
-    const originalEnd = question.original.source.end.reason;
-    const closed = question.end === 'NEXT_QUESTION' || question.end === 'EXPLICIT_END';
-    if ((!closed && question.end !== 'PAGE_END' && question.end !== 'INTERRUPTED') ||
-        closed !== (question.continuation === 'NONE') ||
-        (question.end === 'PAGE_END' && question.continuation !== 'POSSIBLE') ||
-        (question.end === 'INTERRUPTED' && question.continuation !== 'UNDETERMINED')) invalid();
-    if (incoming?.prefixStop) {
-      const end = incoming.prefixStop === 'NEW_QUESTION' ? 'NEXT_QUESTION'
-        : incoming.prefixStop === 'EXPLICIT_END' ? 'EXPLICIT_END' : 'INTERRUPTED';
-      if (question.end !== end) invalid();
-    } else if (closed) {
-      const expected = question.end === 'NEXT_QUESTION' ? 'NEW_QUESTION' : 'EXPLICIT_END';
-      const initial = question.end === 'NEXT_QUESTION' ? 'NEW_START' : 'EXPLICIT_END';
-      if (originalEnd !== initial && (outgoing?.question !== question.anchor || outgoing.decision !== 'REJECTED' ||
-          !outgoing.evidence.includes(expected) || !hasObjectiveBoundaryStop(canonicalByPage.get(outgoing.toPage), expected))) invalid();
     }
   }
 
@@ -229,6 +287,7 @@ export function verifyObjectiveSource(source: SharedContextConsolidation, option
   }
 
   let totalTargets = 0;
+  const contextPages = new Map(pages.map(page => [page.pageNumber, page]));
   const links = new Map<CrossPageQuestion['anchor'], Set<SharedContextLocation>>();
   const pending = new Set<CrossPageQuestion['anchor']>();
   const ambiguousByScope = new Map<string | undefined, Set<number>>();
@@ -265,7 +324,8 @@ export function verifyObjectiveSource(source: SharedContextConsolidation, option
           : context.delimiter === 'EXPLICIT_END' &&
             (explicitEnds.has(ending) || (ending.pieces[0].owner.kind === 'UNASSOCIATED' &&
               recognizeAt(ending)?.kind === 'END')));
-      if (!canClose || run.ending !== ending || !run.hasBody || !context.hasBody) invalid();
+      if (!canClose || run.ending !== ending || !run.hasBody || !context.hasBody ||
+          contextTransitionBlocked(contextPages.get(ending.unit.line.pageNumber)!, run.last, ending)) invalid();
     }
     const position = linePositions.get(line)!;
     const minimum = ending ? linePositions.get(ending)! : position;
@@ -277,7 +337,9 @@ export function verifyObjectiveSource(source: SharedContextConsolidation, option
       const candidate = context.scope === undefined ? global : scopes.get(context.scope)?.get(target.number);
       const expected: SharedContextTarget['status'] = !global ? 'NOT_FOUND'
         : !candidate ? 'INCOMPATIBLE_SCOPE' : candidate.count !== 1 ? 'AMBIGUOUS'
-        : candidate.first.position < minimum ? 'INCOMPATIBLE_POSITION' : 'RESOLVED';
+        : candidate.first.position < minimum ||
+          contextTargetOutsideLocalOrder(line.unit, candidate.first.question.original.source.marker.unit)
+          ? 'INCOMPATIBLE_POSITION' : 'RESOLVED';
       if (target.status !== expected) invalid();
       if (target.status === 'AMBIGUOUS') {
         ambiguous = true;
@@ -315,5 +377,9 @@ export function verifyObjectiveSource(source: SharedContextConsolidation, option
     if (record.number !== null && (ambiguousByScope.get(undefined)?.has(record.number) ||
         ambiguousByScope.get(record.scope)?.has(record.number))) ambiguousQuestions.add(anchor);
   }
-  return { contexts, links, pending, ambiguousQuestions };
+  const localBarriers = new Map<number, NonNullable<ContextPage['localBarriers']>>();
+  for (const page of pages) {
+    if (page.localBarriers) localBarriers.set(page.pageNumber, page.localBarriers);
+  }
+  return { contexts, links, pending, ambiguousQuestions, localBarriers };
 }

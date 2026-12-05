@@ -1,11 +1,13 @@
 import { MAX_PDF_SPATIAL_RECORDS } from '../spatial/pdf-spatial-limits.ts';
+import type { PdfReadingBand } from '../spatial/pdf-reading-layout.types.ts';
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../validators/document-validation-limits.ts';
 import { MAX_ALTERNATIVE_MARKERS_PER_LINE } from './alternative-marker-recognizer.ts';
 import { SharedContextError } from './shared-context.types.ts';
 import { questionNumber } from './shared-context-references.ts';
+import { inspectSegmentationOrder } from './question-segmentation-input.ts';
 import type { CrossPageQuestion, CrossPageQuestionAnchor, CrossPageReconstruction } from './cross-page.types.ts';
 import type { SharedContextLine, SharedContextOptions, SharedContextPage } from './shared-context.types.ts';
-import type { QuestionSegmentationPage } from './question-segmentation.types.ts';
+import type { QuestionLineUnit, QuestionSegmentationPage } from './question-segmentation.types.ts';
 
 export interface ContextLine extends SharedContextLine {
   pieces: SharedContextLine['pieces'];
@@ -15,6 +17,7 @@ export interface ContextPage extends SharedContextPage {
   readonly pageNumber: number;
   readonly lines: readonly ContextLine[];
   readonly reliable: boolean;
+  readonly localBarriers?: ReturnType<typeof inspectSegmentationOrder>;
   readonly explicitEnds: ReadonlySet<ContextLine['unit']['line']>;
 }
 
@@ -110,6 +113,9 @@ export function inspectSharedContextInput(source: CrossPageReconstruction, optio
   let documentPosition = 0;
 
   const pages: ContextPage[] = [];
+  const localOrders = new Map<number, ReturnType<typeof inspectSegmentationOrder>>();
+  const pageIndexes = new Map<number, number>();
+  const localPageCount = [0];
   for (const [pageIndex, page] of source.pages.entries()) {
     const segmentation = page?.source?.source;
     const reading = segmentation?.source;
@@ -226,10 +232,27 @@ export function inspectSharedContextInput(source: CrossPageReconstruction, optio
       }
     }
     if (lineIndex !== page.lines.length || sources.size !== 0) fail();
+    const unresolvedBlocks: ContextPage['unresolved'] = page.unresolved;
+    const localOnly = reading.bands.some((band: PdfReadingBand) => band?.localOnly);
+    const hasUncertainty = localOnly || unresolvedBlocks.some(({ block }) =>
+      block.lines.some(line => line.association === 'INCONCLUSIVE_CORRIDOR'));
+    const order = hasUncertainty ? inspectSegmentationOrder(reading) : undefined;
+    if (localOnly && order) localOrders.set(pageNumber!, order);
+    pageIndexes.set(pageNumber!, pageIndex);
+    localPageCount.push(localPageCount[pageIndex] + Number(localOnly));
     pages.push({ source: page.source, lines, unresolved: page.unresolved, unassigned: page.unassigned,
-      pageNumber: pageNumber!, reliable: reading.kind !== 'AMBIGUOUS' && !page.unresolved.length, explicitEnds });
+      pageNumber: pageNumber!, reliable: reading.kind !== 'AMBIGUOUS' && !page.unresolved.length,
+      ...(order?.onlyLocatedUncertainty && { localBarriers: order }), explicitEnds });
     previousPage = pageNumber!;
   }
   if (questionPosition !== source.questions.length) fail();
-  return { pages, records, numbers, scopes, linePositions };
+  function contextTargetOutsideLocalOrder(origin: QuestionLineUnit, target: QuestionLineUnit): boolean {
+    const from = origin.line.pageNumber;
+    const to = target.line.pageNumber;
+    if (from === to) return localOrders.get(from)?.crossesLocalScope(origin.line, target.line) ?? false;
+    const first = pageIndexes.get(from)!;
+    const last = pageIndexes.get(to)!;
+    return localPageCount[Math.max(first, last) + 1] > localPageCount[Math.min(first, last)];
+  }
+  return { pages, records, numbers, scopes, linePositions, contextTargetOutsideLocalOrder };
 }

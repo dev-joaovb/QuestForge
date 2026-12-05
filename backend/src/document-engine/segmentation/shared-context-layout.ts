@@ -14,16 +14,23 @@ function geometry(line: ContextLine) {
 
 export function canOwnContextLine(page: ContextPage, line: ContextLine): boolean {
   const band = page.source.source.source.bands[line.unit.entry.bandIndex];
-  return page.reliable && band?.kind !== 'AMBIGUOUS' && band?.direction !== 'MIXED' &&
+  return (page.reliable || !!page.localBarriers && !contextTransitionBlocked(page, line, line)) &&
+    band?.kind !== 'AMBIGUOUS' && band?.direction !== 'MIXED' &&
     !!geometry(line) && line.pieces.length === 1 && line.pieces[0].owner.kind === 'UNASSOCIATED' &&
     !line.unit.line.separators.some(sep => sep.kind === 'AMBIGUOUS');
+}
+
+export function contextTransitionBlocked(page: ContextPage, previous: ContextLine, current: ContextLine): boolean {
+  return previous.unit.line.pageNumber === current.unit.line.pageNumber &&
+    !!page.localBarriers && !page.localBarriers.canContinueWithinBlock(previous.unit.line, current.unit.line);
 }
 
 export function sameContextRun(page: ContextPage, previous: ContextLine, current: ContextLine): boolean {
   if (previous === current) return true;
   const a = geometry(previous);
   const b = geometry(current);
-  if (!a || !b || previous.unit.line.direction !== current.unit.line.direction) return false;
+  if (!a || !b || previous.unit.line.direction !== current.unit.line.direction ||
+      contextTransitionBlocked(page, previous, current)) return false;
   const before = previous.unit.entry;
   const after = current.unit.entry;
   const bands = page.source.source.source.bands;

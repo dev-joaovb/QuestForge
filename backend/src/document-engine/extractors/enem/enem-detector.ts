@@ -3,6 +3,7 @@ import type {
   CrossPageBoundary, CrossPageEvidence, CrossPageQuestionAnchor, SharedContextConsolidation, SharedContextLine,
 } from '../../segmentation/index.ts';
 import { questionNumber } from '../../segmentation/shared-context-references.ts';
+import { inspectSegmentationOrder } from '../../segmentation/question-segmentation-input.ts';
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../../validators/document-validation-limits.ts';
 import { buildEnemDetectionContract } from './enem-detection-contract.ts';
 import { enemLocation, enemMarkerText, inspectEnemSource } from './enem-detection-input.ts';
@@ -239,17 +240,21 @@ export function inspectEnemStructure(
     }
   }
 
+  function resetSection(): void {
+    area = null;
+    language = null;
+    areaEvidence = null;
+    languageEvidence = null;
+    languageInstruction = null;
+    languageNumbers.clear();
+    inEssay = false;
+  }
+
   for (const [pageIndex, { page, pageNumber, observable, unresolved }] of pages.entries()) {
     const incoming = source.source.boundaries[pageIndex - 1];
     const previous = pages[pageIndex - 1];
     if (incoming && (interruptsSection(incoming) || !observable || unresolved || !previous.observable || previous.unresolved)) {
-      area = null;
-      language = null;
-      areaEvidence = null;
-      languageEvidence = null;
-      languageInstruction = null;
-      languageNumbers.clear();
-      inEssay = false;
+      resetSection();
     }
     hasObservableText ||= observable;
     limitations ||= !observable || unresolved;
@@ -266,8 +271,11 @@ export function inspectEnemStructure(
     }
 
     const explicitOnPage = new Set<1 | 2>();
+    const reading = page.source.source.source;
+    const order = reading.bands.some(band => band.localOnly) ? inspectSegmentationOrder(reading) : undefined;
     for (let index = 0; index < page.lines.length; index++) {
       const line = page.lines[index];
+      if (index > 0 && order?.crossesLocalScope(page.lines[index - 1].unit.line, line.unit.line)) resetSection();
       const original = line.unit.line.text;
       const location = labelRange(original, line);
       const heading = headingText(line);

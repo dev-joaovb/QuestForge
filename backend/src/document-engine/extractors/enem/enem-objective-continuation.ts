@@ -15,21 +15,6 @@ function sameLane(previous: CrossPageLine, next: CrossPageLine): boolean {
     Math.abs(a.line.viewportAngle - b.line.viewportAngle) <= Math.PI / 36;
 }
 
-/** Sem prefixo associado, só um delimitador anterior ao primeiro texto pode fechar a questão. */
-export function hasObjectiveBoundaryStop(page: IndexedCrossPage | undefined, stop: 'NEW_QUESTION' | 'EXPLICIT_END'): boolean {
-  if (!page || page.unresolved.length || page.source.source.source.kind === 'AMBIGUOUS') return false;
-  let previous: CrossPageLine | undefined;
-  for (const line of page.lines) {
-    const { kind } = line.pieces[0].owner;
-    if (kind === 'PERIPHERAL') continue;
-    if (page.explicitEnds.has(line)) return stop === 'EXPLICIT_END';
-    if (line.pieces.some(piece => piece.owner.kind === 'QUESTION_MARKER')) return stop === 'NEW_QUESTION';
-    if (kind !== 'UNASSOCIATED' || (previous && !sameLane(previous, line)) || /\S/u.test(line.unit.line.text)) return false;
-    previous = line;
-  }
-  return false;
-}
-
 /** Confere a envoltória estrutural. Um corte por alternativa ambígua pode reduzir o prefixo. */
 export function validObjectivePrefix(
   from: IndexedCrossPage, to: IndexedCrossPage, origin: ObjectiveContinuationOrigin | undefined,

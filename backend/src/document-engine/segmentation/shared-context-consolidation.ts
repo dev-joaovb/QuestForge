@@ -2,7 +2,7 @@ import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../validators/document-val
 import { edgeSample, isIndependentSection } from './cross-page-policy.ts';
 import { inspectSharedContextInput, type ContextLine, type ContextPage } from './shared-context-input.ts';
 import {
-  assessContextBoundary, canOwnContextLine, contextHeadingNested, sameContextRun,
+  assessContextBoundary, canOwnContextLine, contextHeadingNested, contextTransitionBlocked, sameContextRun,
 } from './shared-context-layout.ts';
 import { readSharedContextRecognition, recognizeSharedContext } from './shared-context-recognizer.ts';
 import { MAX_SHARED_CONTEXT_ASSOCIATIONS, parseContextReference } from './shared-context-references.ts';
@@ -45,7 +45,7 @@ export function consolidatePdfSharedContexts(
   source: CrossPageReconstruction, options: SharedContextOptions = {},
 ): SharedContextConsolidation {
   const indexed = inspectSharedContextInput(source, options);
-  const { records, pages, numbers, scopes, linePositions } = indexed;
+  const { records, pages, numbers, scopes, linePositions, contextTargetOutsideLocalOrder } = indexed;
   const recognize = options.recognize ?? recognizeSharedContext;
   const contexts: SharedContextCandidate[] = [];
   const contextsByQuestion = new Map<CrossPageQuestionAnchor, SharedContextLocation[]>();
@@ -74,7 +74,10 @@ export function consolidatePdfSharedContexts(
       const bucket = scope === undefined ? all : scopes.get(scope)?.get(number);
       if (!bucket) return { number, status: 'INCOMPATIBLE_SCOPE' };
       if (bucket.count !== 1) return { number, status: 'AMBIGUOUS' };
-      if (bucket.first.position < min) return { number, status: 'INCOMPATIBLE_POSITION' };
+      if (bucket.first.position < min ||
+          contextTargetOutsideLocalOrder(context.heading.unit, bucket.first.question.original.source.marker.unit)) {
+        return { number, status: 'INCOMPATIBLE_POSITION' };
+      }
       return { number, status: 'RESOLVED', question: bucket.first.question.anchor };
     });
   }
@@ -217,6 +220,7 @@ export function consolidatePdfSharedContexts(
       const value = line.unit.line.text;
       // Linhas iniciais em branco preservam sua propriedade anterior após uma continuação.
       if (consumedContinuation && linePositions.get(line)! < linePositions.get(consumedContinuation)!) continue;
+      if (current && contextTransitionBlocked(page, current.last, line)) finish('INTERRUPTION', line);
       const recognition = consideredFirst?.line === line ? consideredFirst.recognition : consider(page, line);
       if (!recognition) {
         contextIssue('INVALID_RECOGNIZER', at(line));

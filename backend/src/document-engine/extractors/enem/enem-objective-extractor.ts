@@ -8,7 +8,7 @@ import { EnemDetectionError, type EnemArea, type EnemEvidence, type EnemLocation
 import { inspectEnemStructure, type EnemStructureObserver } from './enem-detector.ts';
 import { reconcileEssaySections } from './enem-objective-essay.ts';
 import { indexObjectiveRegions, type EnemRegionLink } from './enem-objective-regions.ts';
-import { verifyObjectiveSource } from './enem-objective-source.ts';
+import { crossesEnemBarrier, verifyObjectiveSource, type EnemLocalBarriers } from './enem-objective-source.ts';
 import type {
   EnemObjectiveAlternative, EnemObjectiveExtraction, EnemObjectiveExtractionOptions, EnemObjectiveFragment, EnemObjectiveIssue, EnemObjectiveQuestion,
 } from './enem-objective.types.ts';
@@ -76,6 +76,7 @@ interface QuestionState {
   readonly regions: Map<string, EnemRegionLink>;
   omittedRegionCount: number;
   lastBlock?: SharedContextLine['unit']['entry']['block'];
+  lastLocatedUnit?: SharedContextLine['unit'];
   lastLabel: number;
   marker?: EnemObjectiveFragment;
 }
@@ -171,6 +172,13 @@ export function reconstructEnemObjective(
   source: SharedContextConsolidation, options: EnemObjectiveExtractionOptions,
   observeSection?: (evidence: SectionObservation) => void,
 ): EnemObjectiveExtraction {
+  return reconstructEnemObjectiveWithLocality(source, options, observeSection).objective;
+}
+
+export function reconstructEnemObjectiveWithLocality(
+  source: SharedContextConsolidation, options: EnemObjectiveExtractionOptions,
+  observeSection?: (evidence: SectionObservation) => void,
+): { readonly objective: EnemObjectiveExtraction; readonly localBarriers: EnemLocalBarriers } {
   const observations = new Map<CrossPageQuestion['anchor'], QuestionState['observation']>();
   const structuralLines = new Set<SharedContextLine>();
   const essayLines = new Set<SharedContextLine>();
@@ -192,11 +200,11 @@ export function reconstructEnemObjective(
     },
     essayLine: line => essayLines.add(line),
   });
-  const { contexts, links, pending, ambiguousQuestions } = verifyObjectiveSource(source, options);
+  const { contexts, links, pending, ambiguousQuestions, localBarriers } = verifyObjectiveSource(source, options);
   const base = { recognition, ...(options.layout && { layout: options.layout }), requiresHumanReview: true as const };
   if (recognition.detection.status === 'NO_MATCH') {
-    return { ...base, outcome: 'INCOMPATIBLE', questions: [], contexts: [], diagnostics: [],
-      omittedDiagnosticCount: 0, omittedFragmentCount: 0, omittedRegionCount: 0 };
+    return { localBarriers, objective: { ...base, outcome: 'INCOMPATIBLE', questions: [], contexts: [], diagnostics: [],
+      omittedDiagnosticCount: 0, omittedFragmentCount: 0, omittedRegionCount: 0 } };
   }
 
   if (essayOpenings.size) reconcileEssaySections(source, essayOpenings, areaHeadings, observations, essayLines);
@@ -205,7 +213,14 @@ export function reconstructEnemObjective(
   const states = new Map(source.source.questions.map(question => {
     const observation = observations.get(question.anchor);
     if (!observation) throw new EnemDetectionError('INVALID_INPUT');
-    return [question.anchor, initialize(question, observation)];
+    const state = initialize(question, observation);
+    const marker = observation.marker.source.unit;
+    if (localBarriers.has(marker.line.pageNumber) &&
+        (question.original.source.end.reason === 'SPATIAL_INTERRUPTION' ||
+          observation.area?.locations.some(location => crossesEnemBarrier(localBarriers, location.source.unit, marker)))) {
+      state.issues.add('UNRESOLVED_CONTENT');
+    }
+    return [question.anchor, state];
   }));
   const contextText = new Map([...contexts].map(([anchor, context]) => [
     anchor, { source: context, markers: new TextBuffer(), body: new TextBuffer(), budget: { retained: 0, omitted: 0 } },
@@ -226,7 +241,9 @@ export function reconstructEnemObjective(
   }
 
   for (const page of source.pages) {
-    const unresolved = page.unresolved.length > 0 || page.unassigned.some(({ item }) => /\S/u.test(item.source.text));
+    const localized = localBarriers.has(page.source.source.pageNumber);
+    const unresolved = !localized &&
+      (page.unresolved.length > 0 || page.unassigned.some(({ item }) => /\S/u.test(item.source.text)));
     for (const line of page.lines) {
       for (const piece of line.pieces) {
         const { owner } = piece;
@@ -240,6 +257,14 @@ export function reconstructEnemObjective(
         const state = states.get(owner.question)!;
         if (unresolved || line.unit.line.separators.some(value => value.kind === 'AMBIGUOUS')) {
           state.issues.add('UNRESOLVED_CONTENT');
+        }
+        if (localized && state.lastLocatedUnit !== line.unit) {
+          const previous = state.lastLocatedUnit;
+          if (crossesEnemBarrier(localBarriers, line.unit, line.unit) ||
+              (previous && crossesEnemBarrier(localBarriers, previous, line.unit))) {
+            state.issues.add('UNRESOLVED_CONTENT');
+          }
+          state.lastLocatedUnit = line.unit;
         }
         const block = line.unit.entry.block;
         if (state.lastBlock !== block) {
@@ -318,6 +343,6 @@ export function reconstructEnemObjective(
     }
     return result;
   });
-  return { ...base, outcome: 'REVIEW_REQUIRED', questions, contexts: contextResults, diagnostics,
-    omittedDiagnosticCount, omittedFragmentCount, omittedRegionCount };
+  return { localBarriers, objective: { ...base, outcome: 'REVIEW_REQUIRED', questions, contexts: contextResults, diagnostics,
+    omittedDiagnosticCount, omittedFragmentCount, omittedRegionCount } };
 }

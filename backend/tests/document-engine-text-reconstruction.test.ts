@@ -13,7 +13,15 @@ import {
   type PdfSpatialPage,
   type PdfSpatialTextItem,
 } from '../src/document-engine/spatial/index.ts';
-import { recognizeMinimalQuestionMarker, segmentPdfQuestions } from '../src/document-engine/segmentation/index.ts';
+import {
+  consolidatePdfSharedContexts, recognizeMinimalQuestionMarker, reconstructPdfAlternatives,
+  reconstructPdfCrossPageQuestions, segmentPdfQuestions,
+} from '../src/document-engine/segmentation/index.ts';
+import {
+  recognizeEnemAlternativeMarker, recognizeEnemQuestionMarker,
+} from '../src/document-engine/extractors/enem/index.ts';
+import { verifyObjectiveSource } from '../src/document-engine/extractors/enem/enem-objective-source.ts';
+import { replayPdfTextMaterialization } from '../src/document-engine/spatial/pdf-text-reconstruction.ts';
 import { buildPdfFromTextStreams, buildRotatedCroppedPdf } from './helpers/pdf-test.helper.ts';
 
 interface Fragment {
@@ -84,6 +92,468 @@ function makePage(
 }
 
 const reconstruct = (fragments: readonly Fragment[]) => reconstructPdfSpatialTextPage(makePage(fragments));
+
+describe('incerteza de corredor na ordem de leitura', () => {
+  const gloss = (index: number, missingFont = true): Fragment => ({
+    x: 460, y: 105 + index * 0.49, width: 0.9, height: 0.36, text: 'Glosa ' + index, missingFont,
+  });
+  const fixture = (glosses: number, quoted = 'Questao 002. Uma citação.') => makePage([
+    { x: 50, y: 100, width: 100, height: 10, text: 'Questao 001. Leia o exemplo' },
+    { x: 163, y: 100, width: 105, height: 10, text: quoted },
+    ...['A) Primeira resposta.', 'B) Segunda resposta.', 'C) Terceira resposta.']
+      .map((text, index) => ({ x: 50, y: 115 + index * 15, width: 100, height: 10, text })),
+    ...['texto alinhado à direita', 'A) Citação de alternativa.', 'B) Citação da outra.']
+      .map((text, index) => ({ x: 163, y: 111 + index * 13, width: 100, height: 10, text })),
+    ...Array.from({ length: glosses }, (_, index) => gloss(index)),
+  ], { width: 600, height: 800 });
+  const downstream = (reading: ReturnType<typeof reconstructPdfReadingOrder>) =>
+    reconstructPdfAlternatives(segmentPdfQuestions(reading, recognizeEnemQuestionMarker), recognizeEnemAlternativeMarker);
+  function cross(readings: ReturnType<typeof reconstructPdfReadingOrder>[], pages: NormalizedPdfSpatialPage[]) {
+    return reconstructPdfCrossPageQuestions({
+      documentId: 'incerteza', pages: readings.map(reading => ({ documentId: 'incerteza', source: downstream(reading) })),
+    }, undefined, recognizeEnemAlternativeMarker, new Map(pages.map(page => [page.source.pageNumber, page.source])));
+  }
+
+  it.each([60, 74])('preserva a dependência de uma citação dividida em três fragmentos com %s glosas', count => {
+    const page = makePage([
+      { x: 50, y: 100, width: 100, height: 10, text: 'Questao 001. Leia a citação' },
+      { x: 163, y: 100, width: 100, height: 10, text: 'Questao 002. Citação começa aqui' },
+      { x: 263, y: 100, width: 80, height: 10, text: 'Questao 005. Citação continua aqui' },
+      ...[120, 140, 160].map(y => ({ x: 50, y, width: 100, height: 10, text: 'Contexto à esquerda' })),
+      ...[120, 140, 160].map(y => ({ x: 263, y, width: 80, height: 10, text: 'Corpo à direita' })),
+      ...Array.from({ length: count }, (_, i) => gloss(i)),
+    ], { width: 600, height: 800 });
+    const result = reconstructPdfSpatialTextPage(page);
+    const reading = reconstructPdfReadingOrder(result);
+    const document = cross([reading], [page]);
+    expect(document.questions.map(q => q.original.source.marker.originalNumber)).toEqual(['001']);
+    expect(() => verifyObjectiveSource(consolidatePdfSharedContexts(document), {})).not.toThrow();
+    const dependent = result.lines.filter(line => line.association);
+    expect(dependent.flatMap(line => line.items.map(item => item.source.sourceIndex))).toEqual(count === 74 ? [1, 2] : []);
+    expect(dependent.every(line => reading.unresolved.some(entry => entry.block.lines.includes(line)))).toBe(true);
+    expect(result.lines.flatMap(line => line.items)).toHaveLength(9 + count);
+    expect(reconstructPdfSpatialTextPage({ ...page, textItems: [...page.textItems].reverse() }).lines).toEqual(result.lines);
+  });
+
+  const independent = (count: number, extra: readonly Fragment[] = []) => makePage([
+    { x: 50, y: 100, width: 100, height: 10, text: 'Citação longa segue' },
+    { x: 163, y: 100, width: 120, height: 10, text: 'Questao 002. Excerto incidental.' },
+    { x: 50, y: 420, width: 190, height: 10, text: 'Questao 008. Qual é a resposta?' },
+    { x: 50, y: 450, width: 190, height: 10, text: 'A) Alternativa legítima.' },
+    { x: 50, y: 464, width: 190, height: 10, text: 'B) Outra alternativa legítima.' },
+    ...Array.from({ length: count }, (_, i) => gloss(i, false)),
+    ...extra,
+  ], { width: 600, height: 800 });
+
+  it.each([64, 65])('preserva as alternativas da região distante com %s glosas', count => {
+    const page = independent(count);
+    const result = reconstructPdfSpatialTextPage(page);
+    const reader = reconstructPdfReadingOrder(result);
+    expect(reader.unresolved.some(entry => entry.reason === 'ANALYSIS_LIMIT')).toBe(count === 65);
+    const document = cross([reader], [page]);
+    expect(document.questions.map(q => q.original.source.marker.originalNumber)).toEqual(['008']);
+    expect(document.questions[0].original.alternatives.map(option => option.marker.originalLabel)).toEqual(['A', 'B']);
+    expect(() => verifyObjectiveSource(consolidatePdfSharedContexts(document), {})).not.toThrow();
+  });
+
+  it('preserva a suspensão global quando também há conteúdo genuinamente não posicionado', () => {
+    const page = independent(65, [{ x: 50, y: 610, width: 80, height: 10, singular: true, text: 'Texto sem caixa' }]);
+    const result = reconstructPdfSpatialTextPage(page);
+    const reading = reconstructPdfReadingOrder(result);
+    expect(reading.unresolved.some(entry => entry.reason === 'ANALYSIS_LIMIT')).toBe(true);
+    expect(result.unassigned.some(entry => entry.item.source.text === 'Texto sem caixa')).toBe(true);
+    const document = cross([reading], [page]);
+    expect(document.questions[0].original.alternatives).toHaveLength(0);
+    expect(document.questions[0].end).toBe('INTERRUPTED');
+  });
+
+  it.each([64, 65])('preserva o contexto compartilhado em região independente com %s glosas', count => {
+    const page = makePage([
+      { x: 50, y: 100, width: 100, height: 10, text: 'Citação longa segue' },
+      { x: 163, y: 100, width: 120, height: 10, text: 'Questao 002. Excerto incidental.' },
+      ...([
+        [420, 'Texto para as questões 008 e 009'], [435, 'Texto compartilhado pelas duas questões.'],
+        [450, 'Questao 008. Oitava pergunta.'], [465, 'A) Alternativa legítima.'], [479, 'B) Outra alternativa legítima.'],
+        [505, 'Questao 009. Nona pergunta.'], [520, 'A) Primeira opção.'], [534, 'B) Segunda opção.'],
+      ] as const).map(([y, text]) => ({ x: 50, y, width: 190, height: 10, text })),
+      ...Array.from({ length: count }, (_, i) => ({ ...gloss(i, false), x: 50 })),
+    ], { width: 600, height: 800 });
+    const reading = reconstructPdfReadingOrder(reconstructPdfSpatialTextPage(page));
+    expect(reading.unresolved.some(entry => entry.reason === 'ANALYSIS_LIMIT')).toBe(count === 65);
+    const document = consolidatePdfSharedContexts(cross([reading], [page]));
+    expect(document.contexts.map(context => [context.status, context.association])).toEqual([['DELIMITED', 'CONFIRMED']]);
+    expect(() => verifyObjectiveSource(document, {})).not.toThrow();
+  });
+
+  it('rejeita neutralização coordenada da barreira e adulteração de sua geometria', () => {
+    const page = independent(65);
+    const reading = reconstructPdfReadingOrder(reconstructPdfSpatialTextPage(page));
+    const { block } = reading.unresolved.find(entry => entry.reason === 'ANALYSIS_LIMIT')!;
+    const [line] = block.lines;
+    const trusted = new Map([[1, page.source]]);
+    const fail = expect.objectContaining({ code: 'INVALID_PAGE' });
+    const consolidated = consolidatePdfSharedContexts(cross([reading], [page]));
+    const originalText = line.text;
+    Object.assign(block, { text: '' });
+    Object.assign(line, { text: '' });
+    const source = downstream(reading);
+    Object.assign(line, { text: originalText });
+    expect(() => reconstructPdfCrossPageQuestions({ documentId: 'incerteza', pages: [{ documentId: 'incerteza', source }] },
+      undefined, recognizeEnemAlternativeMarker, trusted)).toThrow(fail);
+    expect(() => verifyObjectiveSource(consolidated, {})).toThrow(fail);
+    Object.assign(block, { text: originalText });
+    const visible = line.geometry.visibleBounds!;
+    Object.assign(line, { geometry: { ...line.geometry, visibleBounds: { ...visible, y: 0.8 } } });
+    expect(() => verifyObjectiveSource(consolidated, {})).toThrow(fail);
+  });
+
+  it.each([60, 61, 74])('conserva a citação sem promover o marcador com %s glosas', glosses => {
+    const page = fixture(glosses);
+    const result = reconstructPdfSpatialTextPage(page);
+    const excerpt = result.lines.find(line => line.items.includes(page.textItems[1]))!;
+    const reading = reconstructPdfReadingOrder(result);
+    const materialized = result.lines.flatMap(line => line.items);
+    expect(materialized).toHaveLength(8 + glosses);
+    expect(new Set(materialized)).toEqual(new Set(page.textItems));
+    expect(excerpt.text).toContain('Questao 002. Uma citação.');
+    expect(replayPdfTextMaterialization(page, new Set()).lines).toEqual(result.lines);
+    expect(reconstructPdfSpatialTextPage({ ...page, textItems: [...page.textItems].reverse() }).lines).toEqual(result.lines);
+    const document = cross([reading], [page]);
+    expect(document.questions.some(q => q.original.source.marker.originalNumber === '002')).toBe(false);
+    expect(() => verifyObjectiveSource(consolidatePdfSharedContexts(document), {})).not.toThrow();
+    if (glosses === 60) {
+      expect(excerpt.association).toBeUndefined();
+      expect(excerpt.items.map(item => item.source.sourceIndex)).toEqual([0, 1]);
+    } else {
+      expect(excerpt.association).toBe('INCONCLUSIVE_CORRIDOR');
+      expect(reading.unresolved).toContainEqual({
+        block: result.blocks.find(block => block.lines.includes(excerpt)), bandIndex: null, reason: 'ANALYSIS_LIMIT',
+      });
+      expect(document.questions.map(q => q.original.source.marker.originalNumber)).toEqual(['001']);
+      expect(document.questions[0].original.alternatives.map(option => option.marker.originalLabel)).toEqual(['A', 'B', 'C']);
+      const withoutDiagnostics = reconstructPdfReadingOrder({ ...result, diagnostics: [], omittedDiagnosticCount: 1 });
+      expect(cross([withoutDiagnostics], [page]).questions.map(q => q.original.source.marker.originalNumber)).toEqual(['001']);
+    }
+  });
+
+  it.each(['D) Resposta incidental', 'Texto para as questões 001 e 002'])(
+    'mantém o fragmento %s fora de alternativas, contextos e extensão da página seguinte', quoted => {
+      const page = fixture(61, quoted);
+      const next = makePage([{ x: 50, y: 100, text: 'Questao 003. Enunciado independente.', width: 200 }],
+        { pageNumber: 2, width: 600, height: 800 });
+      const readings = [page, next].map(p => reconstructPdfReadingOrder(reconstructPdfSpatialTextPage(p)));
+      const document = cross(readings, [page, next]);
+      const contexts = consolidatePdfSharedContexts(document);
+      expect(document.questions.map(q => q.original.source.marker.originalNumber)).toEqual(['001', '003']);
+      expect(document.questions[0].original.alternatives.map(option => option.marker.originalLabel)).toEqual(['A', 'B', 'C']);
+      expect(document.questions[0].extensions).toHaveLength(0);
+      expect(contexts.contexts).toHaveLength(0);
+      expect(() => verifyObjectiveSource(contexts, {})).not.toThrow();
+    },
+  );
+
+  it('rejeita remoção, troca de classificação e transferência da marca após materializar', () => {
+    const page = fixture(61);
+    const result = reconstructPdfSpatialTextPage(page);
+    const affected = result.lines.find(line => line.association)!;
+    const other = result.lines.find(line => line.items.includes(page.textItems[0]))!;
+    const change = (mode: 'remove' | 'classify' | 'transfer' | 'duplicate') => {
+      const lines = result.lines.map(line => {
+        if (line === affected) return { ...line, association: mode === 'classify' ? 'OTHER' as never :
+          mode === 'duplicate' ? line.association : undefined };
+        return line === other && (mode === 'transfer' || mode === 'duplicate')
+          ? { ...line, association: affected.association } : line;
+      });
+      const byId = new Map(lines.map(line => [line.id, line]));
+      return reconstructPdfReadingOrder({
+        ...result, diagnostics: [], lines,
+        blocks: result.blocks.map(block => ({ ...block, lines: block.lines.map(line => byId.get(line.id)!) })),
+      });
+    };
+    for (const mode of ['remove', 'classify', 'transfer', 'duplicate'] as const) {
+      expect(() => cross([change(mode)], [page])).toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+    }
+    const oldShape = { ...result.source.source, textItems: [] };
+    const legacy = reconstructPdfReadingOrder({ ...result, source: { ...page, textItems: [], source: oldShape } });
+    expect(() => cross([legacy], [page])).toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+  });
+
+  it('rejeita a promoção do bloco marcado e a remoção posterior à continuidade', () => {
+    const page = fixture(61);
+    const result = reconstructPdfSpatialTextPage(page);
+    const reading = reconstructPdfReadingOrder(result);
+    const affected = result.lines.find(line => line.association)!;
+    const block = result.blocks.find(block => block.lines.includes(affected))!;
+    const first = reading.readingOrder[0];
+    expect(() => cross([{ ...reading, unresolved: reading.unresolved.filter(entry => entry.block !== block),
+      readingOrder: [{ ...first, block }, ...reading.readingOrder] }], [page]))
+      .toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+    const alteredReason = reading.unresolved.map(entry => entry.block === block
+      ? { ...entry, reason: 'OUTSIDE_PAGE' as const } : entry);
+    expect(() => cross([{ ...reading, unresolved: alteredReason }], [page]))
+      .toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+    const document = consolidatePdfSharedContexts(cross([reading], [page]));
+    Object.assign(affected, { association: undefined });
+    expect(() => verifyObjectiveSource(document, {})).toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+  });
+
+  it('marca o sufixo lógico em uma junção RTL inconclusiva', () => {
+    const page = makePage([
+      { x: 50, y: 100, width: 100, text: 'Sufixo RTL', direction: 'rtl', height: 10 },
+      { x: 163, y: 100, width: 100, text: 'Prefixo RTL', direction: 'rtl', height: 10 },
+      ...Array.from({ length: 65 }, (_, index) => ({
+        x: 460, y: 104 + index * 0.44, width: 0.9, height: 0.36, text: 'Glosa ' + index, missingFont: true,
+      })),
+    ], { width: 600, height: 800 });
+    const result = reconstructPdfSpatialTextPage(page);
+    expect(result.lines[0]).toMatchObject({ text: 'Sufixo RTL', association: 'INCONCLUSIVE_CORRIDOR' });
+    expect(result.lines[1].association).toBeUndefined();
+    expect(reconstructPdfReadingOrder(result).unresolved.some(entry => entry.block.lines.includes(result.lines[0]))).toBe(true);
+  });
+});
+
+describe('separação conservadora de fluxos na reconstrução de linhas', () => {
+  const row = (x: number, y: number, label: string, width = 60): Fragment =>
+    ({ x, y, text: label, width, height: 10 });
+  const columns = (rightX = 93): Fragment[] => [
+    row(20, 40, 'Esquerda um'), row(20, 52, 'Esquerda dois'),
+    row(rightX, 40, 'Direita um', 110), row(94, 52, 'Direita dois', 105),
+  ];
+  const texts = (fragments: readonly Fragment[]) => reconstruct(fragments).lines.map(line => line.text);
+
+  it.each([92.9, 93, 93.1])('separa colunas assimétricas com lacuna recorrente (%s)', rightX => {
+    const output = reconstruct(columns(rightX));
+    expect(output.lines.map(line => line.text)).toEqual(['Esquerda um', 'Esquerda dois', 'Direita um', 'Direita dois']);
+    expect(output.blocks.map(block => block.lines.map(line => line.text))).toEqual([
+      ['Esquerda um', 'Esquerda dois'], ['Direita um', 'Direita dois'],
+    ]);
+  });
+
+  it('separa três fluxos, admite preenchimento parcial e preserva transversais e mudanças locais', () => {
+    expect(texts([
+      row(10, 16, 'Cabeçalho transversal', 250),
+      ...columns().map((fragment, index) => index >= 2 ? { ...fragment, width: 52 } : fragment),
+      row(157, 40, 'Terceira um', 65), row(157, 52, 'Terceira dois', 65), row(157, 64, 'Terceira três', 65),
+      row(20, 98, 'Mudança de estrutura', 200),
+      row(52, 112, 'Trecho', 60), row(125, 112, 'de uma coluna', 75),
+      row(10, 140, 'Rodapé transversal', 250),
+    ])).toEqual([
+      'Cabeçalho transversal', 'Esquerda um', 'Esquerda dois', 'Direita um', 'Direita dois',
+      'Terceira um', 'Terceira dois', 'Terceira três', 'Mudança de estrutura',
+      'Trecho de uma coluna', 'Rodapé transversal',
+    ]);
+  });
+
+  it('preserva lacunas isoladas, tabelas em ordem por linha e recuos legítimos', () => {
+    const [leftA, leftB, rightA, rightB] = columns();
+    expect(texts([leftA, rightA])).toEqual(['Esquerda um Direita um']);
+    expect(texts([leftA, rightA, leftB, { ...rightB, x: 93 }])).toEqual([
+      'Esquerda um Direita um', 'Esquerda dois Direita dois',
+    ]);
+    expect(texts([
+      row(20, 40, 'x +', 25), row(57, 40, 'y = 2', 28),
+      row(20, 52, '1.', 7), row(37, 52, 'Verbete', 60),
+      row(20, 64, 'A)', 9), row(38, 64, 'Resposta', 60),
+    ])).toEqual(['x + y = 2', '1. Verbete', 'A) Resposta']);
+  });
+
+  it('preserva espaço explícito mesmo quando o corredor está comprovado em outras faixas', () => {
+    const [leftA, leftB, rightA, rightB] = columns();
+    const page = reconstruct([
+      leftA, leftB, row(20, 64, 'Lado esquerdo'),
+      { x: 80, y: 64, text: ' ', width: 13, height: 0 },
+      rightA, rightB, row(93, 64, 'continuação', 65),
+    ]);
+    const line = page.lines.find(line => line.text === 'Lado esquerdo continuação');
+    expect(line?.items.map(item => item.source.text)).toEqual(['Lado esquerdo', ' ', 'continuação']);
+    expect(line?.separators.map(separator => separator.kind)).toEqual(['EXPLICIT_WHITESPACE', 'EXPLICIT_WHITESPACE']);
+    expect(page.unassigned).toEqual([]);
+  });
+
+  it('conserva M, R e U por identidade e reproduz as linhas na validação', () => {
+    const fragments = columns();
+    const page = makePage([
+      ...fragments.slice(0, 2), fragments[1], ...fragments.slice(2),
+      { x: 270, y: 79, text: ' ', height: 0, width: 3 },
+    ]);
+    const result = reconstructPdfSpatialTextPage(page);
+    const materialized = result.lines.flatMap(line => line.items);
+    expect(result.represented).toEqual([{ item: page.textItems[2], representative: page.textItems[1] }]);
+    expect(result.unassigned.map(entry => entry.item)).toEqual([page.textItems[5]]);
+    expect(materialized.concat(result.represented!.map(link => link.item), result.unassigned.map(entry => entry.item))
+      .sort((a, b) => a.source.sourceIndex - b.source.sourceIndex)).toEqual(page.textItems);
+    expect(materialized.every(item => page.textItems.includes(item))).toBe(true);
+    expect(new Set(materialized).size).toBe(materialized.length);
+    const replay = replayPdfTextMaterialization(page, new Set([page.textItems[2]]));
+    expect(replay.lines).toEqual(result.lines);
+    expect(replay.unassigned).toEqual(result.unassigned);
+    expect(reconstructPdfSpatialTextPage({ ...page, textItems: [...page.textItems].reverse() })).toMatchObject({
+      lines: result.lines, represented: result.represented, unassigned: result.unassigned,
+    });
+  });
+
+  it('mantém a propriedade documental após captura real e ingresso com proveniência', async () => {
+    const escape = (text: string) => text.replace(/[()\\]/gu, '\\$&');
+    const operation = (x: number, y: number, text: string) => '1 0 0 1 ' + x + ' ' + y + ' Tm (' + escape(text) + ') Tj';
+    const pdf = buildPdfFromTextStreams([[
+      'BT /F1 10 Tf',
+      operation(45, 710, 'Questao 001. Primeira.'), operation(45, 696, 'A) Resposta inicial.'),
+      operation(45, 682, 'B) Segunda resposta.'),
+      operation(270, 710, 'Questao 002. Segunda.'), operation(270, 696, 'A) Outra resposta.'),
+      operation(270, 682, 'B) Resposta distinta.'),
+      'ET',
+    ].join(' ')]);
+    const captured = await new PdfSpatialCapture().capture(pdf);
+    const [page] = normalizePdfSpatialDocument(captured).pages;
+    const reading = reconstructPdfReadingOrder(reconstructPdfSpatialTextPage(page));
+    const segments = segmentPdfQuestions(reading, recognizeMinimalQuestionMarker);
+    const source = reconstructPdfAlternatives(segments);
+    const result = reconstructPdfCrossPageQuestions({ documentId: 'colunas', pages: [{ documentId: 'colunas', source }] },
+      undefined, undefined, new Map([[1, captured.pages[0]]]));
+    expect(result.questions.map(question => question.original.source.marker.originalNumber)).toEqual(['001', '002']);
+    expect(result.questions.map(question => question.original.alternatives.map(option => option.marker.originalLabel)))
+      .toEqual([['A', 'B'], ['A', 'B']]);
+  });
+
+  const pair = (y: number, xRight = 163, xLeft = 50, width = 100): Fragment[] => [
+    row(xLeft, y, 'Texto esquerdo', width), row(xRight, y, 'Texto direito', 100),
+  ];
+  const orderedByFlow = (pairs: readonly Fragment[][]) => [
+    ...pairs.map(([left]) => left), ...pairs.map(([, right]) => right),
+  ];
+  const lineAt = (page: ReturnType<typeof reconstruct>, index: number) =>
+    page.lines.find(line => line.items.some(item => item.source.sourceIndex === index));
+  const noise = (count: number, { y = 62, step = 1.26, height = 5, x = 50, direction = 'rtl' }:
+    { y?: number; step?: number; height?: number; x?: number; direction?: 'rtl' | 'ltr' } = {}): Fragment[] =>
+    Array.from({ length: count }, (_, i) => pair(y + i * step, x + 113, x).map((fragment, side) => ({
+      ...fragment, text: 'Glosa ' + i + ':' + side, height, direction,
+    }))).flat();
+
+  it.each([21, 22, 23, 25])('preserva o apoio válido com %s pares incompatíveis', count => {
+    const target = [row(50, 100, 'Questao 001. Enunciado.', 100), row(163, 100, 'Questao 002. Enunciado.', 100)];
+    const supporting = pair(112);
+    const fragments = [...orderedByFlow([target, supporting]), ...noise(count)];
+    const page = reconstruct(fragments);
+    expect(lineAt(page, 0)?.text).toBe('Questao 001. Enunciado.');
+    expect(lineAt(page, 2)?.text).toBe('Questao 002. Enunciado.');
+    const replay = replayPdfTextMaterialization(page.source, new Set());
+    expect(replay.lines).toEqual(page.lines);
+  });
+
+  it('isola a junção inconclusiva sem perder ocorrências e conserva prova já estabelecida', () => {
+    const target = pair(100);
+    const dense = Array.from({ length: 74 }, (_, i) => ({
+      x: 260, y: 104 + i * 0.42, text: 'Marca ' + i, width: 4, height: 1.5,
+    }));
+    const pending = reconstruct([...orderedByFlow([target, pair(138)]), ...dense]);
+    expect(lineAt(pending, 2)?.items).toHaveLength(1);
+    expect(pending.diagnostics).toContainEqual({ code: 'LINE_CANDIDATE_LIMIT', sourceIndex: 2 });
+    expect(pending.lines.flatMap(line => line.items)).toHaveLength(78);
+    const proven = reconstruct([...orderedByFlow([target, pair(88)]), ...dense]);
+    expect(lineAt(proven, 2)?.items).toHaveLength(1);
+    expect(proven.diagnostics).not.toContainEqual({ code: 'LINE_CANDIDATE_LIMIT', sourceIndex: 2 });
+  });
+
+  it.each([88, 112])('preserva um título diante de divisor transversal na faixa %s', y => {
+    const [supportLeft, supportRight] = pair(y < 100 ? 75 : 125);
+    const title = [row(50, 100, 'Título transversal', 100), row(163, 100, 'composto', 100)];
+    const divider = row(45, y, 'Início de outra região', 240);
+    const page = reconstruct([supportLeft, divider, ...title, supportRight, ...noise(23, { x: 280 })]);
+    expect(lineAt(page, 2)?.text).toBe('Título transversal composto');
+    expect(lineAt(page, 2)?.separators[0].kind).toBe('INFERRED_SPACE');
+    const noDivider = reconstruct([supportLeft, ...title, supportRight]);
+    expect(lineAt(noDivider, 1)?.text).toBe('Título transversal');
+  });
+
+  it('desconta ocupação parcial do corredor e ignora espaço intermediário sem área textual', () => {
+    const base = orderedByFlow([pair(100), pair(125)]);
+    const partial = (width: number): Fragment => row(150, 112, 'I', width);
+    expect(lineAt(reconstruct([...base, partial(3)]), 0)?.items).toHaveLength(1);
+    expect(lineAt(reconstruct([...base, partial(6)]), 0)?.items).toHaveLength(2);
+    const whitespace = { ...partial(13), text: ' ', height: 0 };
+    const output = reconstruct([...base, whitespace]);
+    expect(lineAt(output, 0)?.items).toHaveLength(1);
+    expect(output.unassigned.map(entry => entry.item.source.sourceIndex)).toContain(4);
+  });
+
+  it('exige apoios independentes mesmo com fragmentação e uma ocorrência representada', () => {
+    const target = pair(100, 163, 111, 39);
+    const upper = pair(114);
+    const evidence = (other: Fragment[]) => orderedByFlow([target, upper, other]);
+    expect(lineAt(reconstruct(orderedByFlow([target, upper])), 0)?.items).toHaveLength(2);
+    const overlap = evidence(pair(116.7));
+    const repeated = reconstruct([...overlap.slice(0, 2), overlap[1], ...overlap.slice(2)]);
+    expect(repeated.represented).toHaveLength(1);
+    expect(lineAt(repeated, 0)?.items).toHaveLength(2);
+    expect(lineAt(reconstruct(evidence(pair(126))), 0)?.items).toHaveLength(1);
+  });
+
+  it.each([[154, 2], [150.4, 1], [150.6, 2]])(
+    'avalia a interseção coletiva dos apoios deslocados com limite esquerdo %s', (leftEdge, count) => {
+      const target = pair(100, 163, 111, 39);
+      const first = pair(87, 159, 45);
+      const second = pair(113, 170, leftEdge - 100);
+      expect(lineAt(reconstruct(orderedByFlow([target, first, second])), 0)?.items).toHaveLength(count);
+    },
+  );
+
+  it('mantém a decisão coerente com densidade, apoios heterogêneos e uma barreira em apenas um lado', () => {
+    const short = pair(100, 163, 111, 39);
+    const supports = [pair(86), pair(126, 164).map(item => ({ ...item, height: 8 }))];
+    const distractors = noise(23, { y: 109, step: 1.26, direction: 'ltr' })
+      .filter(item => item.y < 120 || item.y > 130);
+    const base = [...orderedByFlow([short, ...supports]), ...distractors];
+    expect(lineAt(reconstruct(base), 0)?.items).toHaveLength(1);
+    const barrier = row(45, 117, 'Faixa transversal', 240);
+    expect(lineAt(reconstruct([...base, barrier]), 0)?.items).toHaveLength(2);
+  });
+
+  it.each([[123, 128, true], [77, 105, true], [123, 97, true], [123, 140, false], [77, 125, false]])(
+    'considera a caixa do divisor entre alvo e apoio na faixa %s com linha de base %s', (supportY, dividerY, blocks) => {
+      const [left, right] = pair(supportY);
+      const title = [row(50, 100, 'Título transversal legítimo', 100), row(163, 100, 'continuação do título', 100)];
+      const divider = { x: 45, y: dividerY, width: 245, height: 21, text: 'Divisor geométrico' };
+      const page = reconstruct([left, divider, ...title, right]);
+      expect(lineAt(page, 2)?.items.map(item => item.source.sourceIndex)).toEqual(blocks ? [2, 3] : [2]);
+      expect(page.lines.flatMap(line => line.items)).toHaveLength(5);
+      expect(replayPdfTextMaterialization(page.source, new Set()).lines).toEqual(page.lines);
+    },
+  );
+
+  it.each([[156, 2, false], [151.5, 2, true], [152.999, 2, true], [153, 2, true], [153.001, 2, false],
+    [155, 6, false], [151, 8, false]])(
+    'exige passagem contínua diante de uma inscrição vertical (%s, %s)',
+    (x, height, separates) => {
+      const frames = orderedByFlow([pair(100), pair(123)]);
+      const page = reconstruct([...frames, {
+        x, y: 45, width: 140, height, angle: Math.PI / 2, text: 'inscrição vertical',
+      }]);
+      expect(lineAt(page, 0)?.items.map(item => item.source.sourceIndex)).toEqual(separates ? [0] : [0, 2]);
+      expect(page.lines.flatMap(line => line.items)).toHaveLength(5);
+    },
+  );
+
+  it('mantém a incerteza quando o limite geométrico impede verificar as caixas', () => {
+    const target = pair(100);
+    const fixtures = (count: number) => [
+      ...orderedByFlow([target, pair(123)]),
+      ...Array.from({ length: count }, (_, index) => ({
+        x: 150.05, y: 128, width: 0.1, height: 21, text: 'Glosa estreita ' + index,
+      })),
+    ];
+    const verified = reconstruct(fixtures(8));
+    expect(lineAt(verified, 2)?.items).toHaveLength(1);
+    expect(lineAt(verified, 2)?.association).toBeUndefined();
+    const limited = reconstruct(fixtures(300));
+    const suffix = lineAt(limited, 2)!;
+    expect(suffix.association).toBe('INCONCLUSIVE_CORRIDOR');
+    expect(limited.diagnostics).toContainEqual({ code: 'LINE_CANDIDATE_LIMIT', sourceIndex: 2 });
+    expect(limited.lines.flatMap(line => line.items)).toHaveLength(304);
+    const reading = reconstructPdfReadingOrder(limited);
+    expect(reading.readingOrder.some(entry => entry.block.lines.includes(suffix))).toBe(false);
+    expect(reading.unresolved.some(entry => entry.reason === 'ANALYSIS_LIMIT' && entry.block.lines.includes(suffix))).toBe(true);
+  });
+});
 
 describe('reconstrução de linhas PDF', () => {
   it('ordena localmente fragmentos, preserva caracteres e usa altura e linha de base', () => {

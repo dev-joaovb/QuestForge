@@ -35,6 +35,8 @@ export interface PdfReadingBand {
   readonly maxY: number;
   readonly direction: 'ltr' | 'rtl' | 'MIXED';
   readonly columns: readonly PdfReadingColumn[];
+  /** A sequência prova ordem interna em cada pista recuperada. As transições entre pistas e faixas ficam suspensas. */
+  readonly localOnly?: true;
 }
 
 export interface OrderedPdfReadingBlock {

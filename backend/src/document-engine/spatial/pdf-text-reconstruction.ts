@@ -185,15 +185,16 @@ export function reconstructPdfSpatialTextPage(page: NormalizedPdfSpatialPage): R
   return reconstructTextPage(page);
 }
 
-/** Reexecuta somente a materialização, usando as relações já validadas pelo consumidor. */
+/** Reexecuta a materialização e os blocos necessários para validar o alcance da incerteza. */
 export function replayPdfTextMaterialization(
   page: NormalizedPdfSpatialPage, represented: ReadonlySet<NormalizedPdfTextItem>,
-): Pick<ReconstructedPdfTextPage, 'lines' | 'unassigned'> {
-  return reconstructTextPage(page, represented);
+  includeBlocks = false,
+): Pick<ReconstructedPdfTextPage, 'lines' | 'blocks' | 'unassigned'> {
+  return reconstructTextPage(page, represented, includeBlocks);
 }
 
 function reconstructTextPage(
-  page: NormalizedPdfSpatialPage, represented?: ReadonlySet<NormalizedPdfTextItem>,
+  page: NormalizedPdfSpatialPage, represented?: ReadonlySet<NormalizedPdfTextItem>, includeBlocks = !represented,
 ): ReconstructedPdfTextPage {
   const pageNumber = page?.source?.pageNumber;
   const dimensions = page?.geometry?.orientedDimensions;
@@ -235,6 +236,7 @@ function reconstructTextPage(
   const groups = new Map<number, MeasuredTextItem[]>();
   const markerGroups = new Map<number, MeasuredBaseline[]>();
   const markers: MeasuredBaseline[] = [];
+  const barrierItems: NormalizedPdfTextItem[] = [];
   const unassigned: { item: NormalizedPdfTextItem; reason: UnassignedPdfTextReason }[] = [];
   const itemsBySource = orderBySourceIndex(page.textItems);
   const coincident = represented ? undefined : findCoincidentTextRepresentatives(page, itemsBySource);
@@ -248,6 +250,7 @@ function reconstructTextPage(
     if (represented?.has(item) || coincident?.has(item)) {
       continue;
     }
+    barrierItems.push(item);
     // O PDF.js pode emitir um espaço com avanço real e altura zero.
     // Candidatos assim não ganham altura nem caixa em nenhuma etapa.
     const { source } = item;
@@ -280,15 +283,19 @@ function reconstructTextPage(
 
   const lines = [];
   const blocks = [];
+  const lineGroups = [];
   const assignedMarkers = new Set<MeasuredBaseline>();
   for (const [angle, items] of [...groups].sort(([a], [b]) => a - b)) {
     const groupLines = reconstructTextLines(
-      items, markerGroups.get(angle) ?? [], assignedMarkers, bucketFrame(angle), pageNumber, report,
+      items, markerGroups.get(angle) ?? [], assignedMarkers, bucketFrame(angle), pageNumber, report, barrierItems, dimensions,
     );
     for (const line of groupLines) {
       lines.push(line);
     }
-    if (!represented) {
+    lineGroups.push(groupLines);
+  }
+  if (includeBlocks || lines.some(({ line }) => line.association === 'INCONCLUSIVE_CORRIDOR')) {
+    for (const groupLines of lineGroups) {
       for (const block of reconstructTextBlocks(groupLines, pageNumber, report)) {
         blocks.push(block);
       }
