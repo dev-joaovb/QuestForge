@@ -16,6 +16,13 @@ interface OpenSegment {
 
 type State = { readonly kind: 'WAITING' | 'BLOCKED' } | { readonly kind: 'OPEN'; readonly segment: OpenSegment };
 
+const recognizerByResult = new WeakMap<QuestionSegmentationPage, QuestionMarkerRecognizer>();
+
+/** A estratégia pertence ao produtor, fora dos campos documentais recebidos. */
+export function segmentationRecognizer(page: QuestionSegmentationPage): QuestionMarkerRecognizer | undefined {
+  return recognizerByResult.get(page);
+}
+
 function toMarker(unit: QuestionLineUnit, recognition: Exclude<QuestionMarkerRecognition, { kind: 'NONE' }>): QuestionMarker {
   const { range, evidence, numberRange } = recognition;
   return {
@@ -75,8 +82,8 @@ export function segmentPdfQuestions(
     ambiguous.push({ kind: 'LINE', unit, reason, ...(marker && { marker }) });
   }
 
-  function crossBlock(previous: OrderedPdfReadingBlock, unit: QuestionLineUnit): void {
-    if (state.kind !== 'WAITING' && !order.canContinue(previous, unit.entry)) {
+  function crossBarrier(canContinue: boolean, unit: QuestionLineUnit): void {
+    if (state.kind !== 'WAITING' && !canContinue) {
       close({ reason: 'SPATIAL_INTERRUPTION', continuation: 'UNDETERMINED' });
       report('SPATIAL_INTERRUPTION', unit);
       state = { kind: 'BLOCKED' };
@@ -145,7 +152,9 @@ export function segmentPdfQuestions(
         lineBreakAfter: lineIndex < entry.block.lines.length - 1,
       };
       if (lineIndex === 0 && previous) {
-        crossBlock(previous, unit);
+        crossBarrier(order.canContinue(previous, unit.entry), unit);
+      } else if (lineIndex > 0) {
+        crossBarrier(order.canContinueWithinBlock(entry.block.lines[lineIndex - 1], line), unit);
       }
       consume(unit);
     }
@@ -159,8 +168,10 @@ export function segmentPdfQuestions(
     close({ reason: 'PAGE_END', continuation: 'POSSIBLE' });
   }
 
-  return {
+  const result = {
     source: page, pageNumber: page.pageNumber, segments, unassociated, ambiguous,
     upstreamUnassigned: page.source.unassigned, diagnostics, omittedDiagnosticCount,
   };
+  recognizerByResult.set(result, recognize);
+  return result;
 }

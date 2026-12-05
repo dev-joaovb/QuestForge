@@ -19,6 +19,7 @@ import {
   type ReconstructedPdfTextPage,
 } from '../src/document-engine/spatial/index.ts';
 import { validateDocumentLayout } from '../src/document-engine/validators/index.ts';
+import { inspectSegmentationOrder } from '../src/document-engine/segmentation/question-segmentation-input.ts';
 import { buildPdfFromTextStreams } from './helpers/pdf-test.helper.ts';
 
 function box(x: number, y: number, width: number, height: number): ReconstructedPdfTextGeometry {
@@ -237,6 +238,60 @@ describe('faixas locais e ordem de leitura', () => {
     expect(mixed.unresolved).toHaveLength(4);
     expect(mixed.bands[0].direction).toBe('MIXED');
     expect(mixed.diagnostics).toContainEqual({ code: 'MIXED_DIRECTION', bandIndex: 0 });
+  });
+
+  it.each(['ltr', 'rtl'] as const)('recupera ordem interna sem ligar pistas independentes em %s', direction => {
+    const source = [
+      block('left-top', 0.06, 0.18, 0.19, 0.07, { direction }),
+      block('left-bottom', 0.07, 0.27, 0.18, 0.07, { direction }),
+      block('middle-a', 0.35, 0.18, 0.21, 0.16, { direction }),
+      block('middle-b', 0.37, 0.19, 0.19, 0.14, { direction }),
+      block('right', 0.67, 0.18, 0.25, 0.16, { direction, lines: 3 }),
+    ].map(entry => ({ ...entry, text: entry.lines.map(line => line.text).join('\n') }));
+    const result = reconstructPdfReadingOrder(page(source));
+    expect(result).toMatchObject({ kind: 'AMBIGUOUS', columnCount: null, bands: [{ localOnly: true }] });
+    expect(ids(result)).toEqual(direction === 'ltr' ? ['left-top', 'left-bottom', 'right'] : ['right', 'left-top', 'left-bottom']);
+    expect(result.unresolved.map(entry => [entry.block.id, entry.reason])).toEqual([
+      ['middle-a', 'OVERLAPPING_BLOCKS'], ['middle-b', 'OVERLAPPING_BLOCKS'],
+    ]);
+    expect(reconstructPdfReadingOrder(page([...source].reverse())).readingOrder).toEqual(result.readingOrder);
+    const byId = new Map(result.readingOrder.map(entry => [entry.block.id, entry]));
+    const order = inspectSegmentationOrder(result);
+    expect(order.canContinue(byId.get('left-top')!, byId.get('left-bottom')!)).toBe(true);
+    expect(order.canContinue(byId.get('left-bottom')!, byId.get('right')!)).toBe(false);
+    expect(order.hasAmbiguousTail(result.readingOrder.at(-1)!)).toBe(true);
+    expect(adaptation([result])).toMatchObject({ status: 'UNREPRESENTABLE', reason: 'UNRESOLVED_CONTENT' });
+    assertAccounting(result);
+  });
+
+  it('abstém-se quando a sobreposição invade o vão entre as pistas', () => {
+    const result = reconstructPdfReadingOrder(page([
+      block('left', 0.08, 0.20, 0.27, 0.14),
+      block('right', 0.56, 0.20, 0.30, 0.14),
+      block('transversal', 0.19, 0.22, 0.57, 0.08),
+    ]));
+    expect(result.bands).toMatchObject([{ kind: 'AMBIGUOUS' }]);
+    expect(result.readingOrder).toEqual([]);
+    expect(result.unresolved).toHaveLength(3);
+    assertAccounting(result);
+  });
+
+  it('conserva e ordena deterministicamente uma pista entre centenas de blocos', () => {
+    const source = Array.from({ length: 180 }, (_, index) => {
+      const y = 0.01 + 0.005 * index;
+      return [
+        block(`left-${index}`, 0.08, y, 0.31, 0.002),
+        block(`overlap-${index}`, 0.10, y, 0.27, 0.002),
+        block(`right-${index}`, 0.61, y, 0.27, 0.002),
+      ];
+    }).flat();
+    const result = reconstructPdfReadingOrder(page(source));
+    expect(result.readingOrder.map(entry => entry.block.id)).toEqual(
+      Array.from({ length: 180 }, (_, index) => `right-${index}`),
+    );
+    expect(ids(reconstructPdfReadingOrder(page([...source].reverse())))).toEqual(ids(result));
+    expect(result.unresolved).toHaveLength(360);
+    assertAccounting(result);
   });
 });
 

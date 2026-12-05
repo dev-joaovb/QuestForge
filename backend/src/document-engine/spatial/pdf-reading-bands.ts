@@ -31,6 +31,7 @@ export interface ReadingLane {
   lineHeight: number;
   lineCount: number;
   readonly entries: MeasuredReadingBlock[];
+  issue?: PdfReadingIssue;
 }
 
 export interface ReadingRun {
@@ -182,6 +183,15 @@ function supportedColumns(run: ReadingRun): boolean {
   return true;
 }
 
+/** Um vão confirmado pode isolar uma pista mesmo quando outra contém sobreposição. */
+export function hasIndependentLanes(run: ReadingRun): boolean {
+  return (run.issue === 'OVERLAPPING_BLOCKS' || run.issue === 'UNCLEAR_ALIGNMENT') &&
+    run.gutters.length > 0 && supportedColumns(run) && run.lanes.some(lane => !lane.issue) &&
+    // Sem a ordem da pista oposta, exija duas transições de linha na sequência própria.
+    run.lanes.every(lane => lane.issue || lane.lineCount >= 3) &&
+    run.lanes.every(lane => lane.issue !== 'ANALYSIS_LIMIT' && lane.entries.every(entry => !entry.heuristic));
+}
+
 /** Uma varredura em Y separa ocupações disjuntas. A projeção em X encontra seus vãos. */
 export function findReadingRuns(entries: readonly MeasuredReadingBlock[], aspect: number): ReadingRun[] | null {
   const strips: MeasuredReadingBlock[][] = [];
@@ -210,8 +220,10 @@ export function findReadingRuns(entries: readonly MeasuredReadingBlock[], aspect
     }
   }
   for (const run of runs) {
+    if (run.issue) continue;
     for (const lane of run.lanes) {
-      run.issue ??= inspectLane(lane);
+      lane.issue = inspectLane(lane);
+      run.issue ??= lane.issue;
     }
     if (!run.issue && run.gutters.length > 0 && !supportedColumns(run)) {
       run.issue = 'INSUFFICIENT_COLUMN_EVIDENCE';

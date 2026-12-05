@@ -10,7 +10,7 @@ import {
 } from '../src/document-engine/segmentation/index.ts';
 import {
   adaptPdfReadingLayout, normalizePdfSpatialDocument, normalizePdfSpatialPage, PdfSpatialCapture, reconstructPdfReadingOrder,
-  reconstructPdfSpatialTextPage, type PdfReadingPage, type ReconstructedPdfTextBlock,
+  reconstructPdfSpatialTextPage, type PdfReadingPage, type PdfSpatialTextItem, type ReconstructedPdfTextBlock,
 } from '../src/document-engine/spatial/index.ts';
 import { buildPdfFromTextStreams } from './helpers/pdf-test.helper.ts';
 import { reconstructEnemObjective } from '../src/document-engine/extractors/enem/enem-objective-extractor.ts';
@@ -68,6 +68,312 @@ function extract(...texts: string[]) {
 function answers(prefix: string) {
   return [...'ABCDE'].map(letter => `${letter}) ${prefix} ${letter}`);
 }
+
+describe('localidade da incerteza na extração especializada', () => {
+  type Entry = Omit<PdfSpatialTextItem, 'pageNumber' | 'sourceIndex'>;
+  const text = (value: string, x: number, y: number, width = 220, height = 10): Entry => ({
+    text: value, width, height, direction: 'ltr', hasEOL: false, fontName: 'f',
+    origin: [x, y], transform: [height, 0, 0, height, x, y],
+  });
+  const column = (lines: readonly string[], start: number) => lines.map((line, i) => text(line, 50, start - 15 * i));
+  const headings = ['SIMULADO ENEM', 'ANO 2025', languages, 'LÍNGUA INGLESA'];
+  const questions = ['Questao 008. Oitava pergunta.', ...options, 'Questao 009. Nona pergunta.', ...options, end];
+  const context = ['Texto para as questões 008 e 009', 'Texto compartilhado pelas duas questões.'];
+  const quote = (rows: number, y: number) => [
+    text('Citação longa segue', 50, y, 100),
+    text('Questao 002. Excerto incidental.', 163, y, 120),
+    ...Array.from({ length: rows }, (_, i) => text('Glosa ' + i, 50, y - 5 - 0.49 * i, 0.9, 0.36)),
+  ];
+  function fixture(...entries: readonly Entry[][]) {
+    const provenance = new Map(entries.map((items, index) => {
+      const pageNumber = index + 1;
+      const source = {
+        pageNumber, rotation: 0,
+        userSpace: { unit: 'PDF_USER_UNIT', userUnit: 1, bounds: [0, 0, 600, 800], width: 600, height: 800 },
+        viewport: { unit: 'PDFJS_VIEWPORT_UNIT', scale: 1, width: 600, height: 800, transform: [1, 0, 0, -1, 0, 800] },
+        physicalDimensions: { unit: 'PDF_POINT', width: 600, height: 800 },
+        textItems: items.map((item, sourceIndex) => ({ ...item, pageNumber, sourceIndex })),
+        fontStyles: [{ fontName: 'f', fontFamily: 'serif', vertical: false, ascent: 0.8, descent: -0.2 }],
+      } satisfies Parameters<typeof normalizePdfSpatialPage>[0];
+      return [pageNumber, source] as const;
+    }));
+    const pages = [...provenance.values()].map(source => ({
+      documentId,
+      source: reconstructPdfAlternatives(segmentPdfQuestions(
+        reconstructPdfReadingOrder(reconstructPdfSpatialTextPage(normalizePdfSpatialPage(source))),
+        recognizeEnemQuestionMarker,
+      ), recognizeEnemAlternativeMarker),
+    }));
+    return consolidatePdfSharedContexts(reconstructPdfCrossPageQuestions({ documentId, pages },
+      undefined, recognizeEnemAlternativeMarker, provenance));
+  }
+  const localizedCount = (input: ReturnType<typeof fixture>) => input.pages.flatMap(page =>
+    page.unresolved.filter(item => item.reason === 'ANALYSIS_LIMIT')).length;
+
+  it.each([64, 65])('confirma conteúdo, contexto e idioma com %s glosas antes do cabeçalho', count => {
+    const input = fixture([...quote(count, 700), ...column([...headings, ...context, ...questions], 400)]);
+    expect(localizedCount(input)).toBe(count === 65 ? 1 : 0);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.objective.questions.map(q => [q.originalNumber, q.structure, q.alternatives.length]))
+      .toEqual([['008', 'COMPLETE', 5], ['009', 'COMPLETE', 5]]);
+    expect(out.candidates.map(c => [c.status, c.language])).toEqual([['RESOLVED', 'INGLES'], ['RESOLVED', 'INGLES']]);
+    expect(out.objective.contexts.map(c => c.source.association)).toEqual(['CONFIRMED']);
+  });
+
+  it('preserva escopo delimitado antes de uma barreira distante', () => {
+    const input = fixture([...quote(65, 210), ...column([...headings, ...questions], 710)]);
+    expect(localizedCount(input)).toBe(1);
+    expect(extractEnemForeignLanguage(input).candidates.map(c => [c.status, c.language]))
+      .toEqual([['RESOLVED', 'INGLES'], ['RESOLVED', 'INGLES']]);
+  });
+
+  it('suspende a ligação quando a barreira fica entre o cabeçalho e as questões', () => {
+    const input = fixture([...quote(65, 615), ...column(headings, 700), ...column(questions, 570)]);
+    expect(localizedCount(input)).toBe(1);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.candidates.map(c => [c.status, c.language])).toEqual([['SUSPENDED', null], ['SUSPENDED', null]]);
+    expect(out.objective.questions.every(q => q.issues.includes('UNRESOLVED_CONTENT'))).toBe(true);
+  });
+
+  it('suspende o idioma quando a caixa da citação intercepta a caixa do cabeçalho', () => {
+    const input = fixture([...quote(65, 700), ...column(headings.slice(0, 3), 775),
+      text('LÍNGUA INGLESA', 50, 706, 220, 15), ...column(questions, 650)]);
+    expect(localizedCount(input)).toBe(1);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.candidates.map(candidate => [candidate.status, candidate.language]))
+      .toEqual([['SUSPENDED', null], ['SUSPENDED', null]]);
+  });
+
+  it.each(['anterior', 'posterior'])('preserva o escopo independente com barreira em página %s', border => {
+    const document = column([...headings, ...context, ...questions], 640);
+    const affected = quote(65, 700);
+    const input = border === 'anterior' ? fixture(affected, document) : fixture(document, affected);
+    expect(localizedCount(input)).toBe(1);
+    expect(extractEnemForeignLanguage(input).candidates.map(candidate => [candidate.status, candidate.language]))
+      .toEqual([['RESOLVED', 'INGLES'], ['RESOLVED', 'INGLES']]);
+  });
+
+  it('preserva a região documentada entre duas barreiras independentes', () => {
+    const input = fixture([...quote(65, 745), ...column([...headings, ...questions], 610), ...quote(65, 160)]);
+    expect(localizedCount(input)).toBe(2);
+    expect(extractEnemForeignLanguage(input).candidates.map(candidate => [candidate.status, candidate.language]))
+      .toEqual([['RESOLVED', 'INGLES'], ['RESOLVED', 'INGLES']]);
+  });
+
+  it('preserva ambiguidade quando uma barreira interrompe as alternativas', () => {
+    const lines = [...headings, ...questions];
+    const input = fixture([...quote(65, 565), ...column(lines.slice(0, 7), 700), ...column(lines.slice(7), 510)]);
+    expect(localizedCount(input)).toBe(1);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.candidates[0]).toMatchObject({ status: 'SUSPENDED', language: null,
+      question: { originalNumber: '008', structure: 'AMBIGUOUS', issues: expect.arrayContaining(['UNRESOLVED_CONTENT']) } });
+    expect(out.candidates[0].question.alternatives.map(a => a.label.text)).toEqual(['A', 'B']);
+  });
+
+  it('mantém a proteção global se também houver texto genuinamente não posicionado', () => {
+    const degenerate = { ...text('Trecho sem geometria', 420, 550, 120), transform: [10, 0, 10, 0, 420, 550] as const };
+    const input = fixture([...quote(65, 700), ...column([...headings, ...questions], 400), degenerate]);
+    expect(localizedCount(input)).toBe(1);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.candidates).toHaveLength(2);
+    expect(out.candidates.every(c => c.status === 'SUSPENDED' && c.language === null &&
+      c.issues.includes('UNRELIABLE_ORDER'))).toBe(true);
+  });
+
+  it.each(['texto', 'geometria', 'marca'])('rejeita adulteração posterior à continuidade de %s', field => {
+    const input = fixture([...quote(65, 700), ...column([...headings, ...context, ...questions], 400)]);
+    const { block: affected } = input.pages[0].unresolved.find(e => e.reason === 'ANALYSIS_LIMIT')!;
+    const [line] = affected.lines;
+    if (field === 'texto') Object.assign(affected, { text: '' });
+    if (field === 'geometria') {
+      const geometry = { ...line.geometry, visibleBounds: { ...line.geometry.visibleBounds!, y: 0.75 } };
+      Object.assign(line, { geometry });
+      Object.assign(affected, { geometry });
+    }
+    if (field === 'marca') Object.assign(line, { association: undefined });
+    expect(() => extractEnemObjective(input)).toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+    expect(() => extractEnemForeignLanguage(input)).toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+  });
+
+  const interrupted = (following?: Entry[]) => fixture([
+    ...column([...headings, ...questions.slice(0, 6)], 730),
+    ...quote(65, 540),
+    ...column(questions.slice(6), 470),
+  ], ...(following ? [following] : []));
+
+  function rejectEnding(input: ReturnType<typeof fixture>, code = 'INVALID_PAGE') {
+    expect(() => extractEnemObjective(input)).toThrow(expect.objectContaining({ code }));
+    expect(() => extractEnemForeignLanguage(input)).toThrow(expect.objectContaining({ code }));
+  }
+
+  it.each(['alternativa', 'enunciado', 'texto incidental', 'delimitador posterior', 'delimitador de outra página'])(
+    'rejeita encerramento explícito fabricado com %s', kind => {
+      const input = interrupted(column([end], 700));
+      const question = input.source.questions[0];
+      const segment = question.original.source;
+      expect(segment.end.reason).toBe('SPATIAL_INTERRUPTION');
+      const objective = extractEnemForeignLanguage(input);
+      expect(objective.candidates[0]).toMatchObject({ status: 'SUSPENDED', language: null, question: {
+        structure: 'AMBIGUOUS', continuity: { end: 'INTERRUPTED' },
+      } });
+      expect(objective.candidates[0].question.alternatives).toHaveLength(5);
+      const find = (pageIndex: number, value: string) =>
+        input.source.pages[pageIndex].lines.find(({ unit }) => unit.line.text === value)!.unit;
+      const units = {
+        'alternativa': segment.units.at(-1)!,
+        'enunciado': segment.units[0],
+        'texto incidental': find(0, 'Citação longa segue'),
+        'delimitador posterior': find(0, end),
+        'delimitador de outra página': find(1, end),
+      };
+      const unit = units[kind as keyof typeof units];
+      const boundary = { unit, range: unit.range, evidence: 'EXPLICIT_END', originalNumber: null };
+      Object.assign(segment, { status: 'DELIMITED', end: { reason: 'EXPLICIT_END', continuation: 'NONE', boundary } });
+      Object.assign(question, { end: 'EXPLICIT_END', continuation: 'NONE' });
+      expect(() => reconstructPdfCrossPageQuestions({
+        documentId, pages: input.source.pages.map(({ source }) => ({ documentId, source })),
+      })).toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+      rejectEnding(input);
+    },
+  );
+
+  it.each(['segmentação', 'continuidade', 'ambas'])('rejeita fim de página fabricado em %s', layer => {
+    const input = interrupted();
+    const question = input.source.questions[0];
+    expect(question.original.source.end.reason).toBe('SPATIAL_INTERRUPTION');
+    if (layer !== 'continuidade') {
+      Object.assign(question.original.source, { status: 'INCOMPLETE', end: { reason: 'PAGE_END', continuation: 'POSSIBLE' } });
+    }
+    if (layer !== 'segmentação') Object.assign(question, { end: 'PAGE_END', continuation: 'POSSIBLE' });
+    rejectEnding(input, layer === 'continuidade' ? 'INVALID_INPUT' : 'INVALID_PAGE');
+  });
+
+  it('rejeita transformar um início real além da barreira em encerramento por nova questão', () => {
+    const input = interrupted();
+    const [first, second] = input.source.questions;
+    expect(first.original.source.end.reason).toBe('SPATIAL_INTERRUPTION');
+    Object.assign(first.original.source, { status: 'DELIMITED',
+      end: { reason: 'NEW_START', continuation: 'NONE', boundary: second.original.source.marker } });
+    Object.assign(first, { end: 'NEXT_QUESTION', continuation: 'NONE' });
+    rejectEnding(input);
+  });
+
+  it('rejeita fabricar continuidade transpondo uma suspensão canônica', () => {
+    const input = fixture([...column([...headings, ...questions.slice(0, 6)], 730), ...quote(65, 540)], column([end], 700));
+    const [question] = input.source.questions;
+    expect(question).toMatchObject({ end: 'INTERRUPTED', continuation: 'UNDETERMINED' });
+    const [boundary] = input.source.boundaries;
+    Object.assign(question, { end: 'EXPLICIT_END', continuation: 'NONE' });
+    Object.assign(boundary, { decision: 'REJECTED', evidence: ['EXPLICIT_END'], suspension: undefined });
+    rejectEnding(input, 'INVALID_INPUT');
+  });
+
+  it('rejeita um marcador de fim fabricado fora do segmento em página sem incerteza', () => {
+    const input = fixture(column(['Texto editorial sem questão', ...headings, ...questions], 730));
+    const segmentation = input.source.pages[0].source.source;
+    const entry = segmentation.unassociated.find(({ unit }) => unit.line.text === 'Texto editorial sem questão')!;
+    expect(entry.reason).toBe('OUTSIDE_SEGMENT');
+    Object.assign(entry, { reason: 'END_MARKER' });
+    rejectEnding(input);
+  });
+
+  it('rejeita deslocar a ordem canônica de um delimitador real junto com a segmentação', () => {
+    const input = interrupted();
+    const readingPage = input.source.pages[0].source.source.source;
+    const delimiter = readingPage.readingOrder.find(({ block }) => block.lines.some(line => line.text === end))!;
+    expect(readingPage.readingOrder[0]).not.toBe(delimiter);
+    Object.assign(readingPage, { readingOrder: [delimiter, ...readingPage.readingOrder.filter(entry => entry !== delimiter)] });
+    const altered = reconstructPdfAlternatives(segmentPdfQuestions(readingPage, recognizeEnemQuestionMarker), recognizeEnemAlternativeMarker);
+    expect(() => reconstructPdfCrossPageQuestions({ documentId, pages: [{ documentId, source: altered }] }))
+      .toThrow(expect.objectContaining({ code: 'INVALID_PAGE' }));
+  });
+
+  it('aceita a função, a posição e o alcance de um delimitador genuíno antes da barreira', () => {
+    const input = fixture([...column([...headings, ...questions.slice(0, 6), end], 730), ...quote(65, 490)]);
+    const [question] = input.source.questions;
+    expect(question.original.source.end).toMatchObject({
+      reason: 'EXPLICIT_END', boundary: { unit: { line: { text: end } } },
+    });
+    expect(localizedCount(input)).toBe(1);
+    const recreated = structuredClone({ ...input, pages: input.pages.map(page => ({
+      lines: page.lines, source: page.source, unresolved: page.unresolved, unassigned: page.unassigned,
+    })) });
+    Object.assign(recreated.pages[0].source.source, { diagnostics: [], omittedDiagnosticCount: 0 });
+    expect(extractEnemForeignLanguage(recreated).candidates[0]).toMatchObject({
+      status: 'RESOLVED', language: 'INGLES', question: { structure: 'COMPLETE' },
+    });
+  });
+
+  it('aceita o primeiro delimitador autêntico da página seguinte', () => {
+    const input = fixture(column([...headings, ...questions.slice(0, 6)], 730), column([end], 700));
+    const [question] = input.source.questions;
+    expect(question.original.source.end.reason).toBe('PAGE_END');
+    expect(question).toMatchObject({ end: 'EXPLICIT_END', continuation: 'NONE' });
+    expect(extractEnemObjective(input).questions[0].continuity.end).toBe('EXPLICIT_END');
+  });
+
+  const overlappingLane = [
+    text('Trecho sobreposto inicial', 48, 625, 105),
+    text('Questao 002. Excerto', 81, 619, 116),
+    text('Trecho sobreposto final', 57, 613, 107),
+  ];
+  const localColumn = (lines: readonly string[], x = 350, y = 755, width = 190) =>
+    lines.map((line, index) => text(line, x, y - 14 * index, width));
+
+  it('recupera questões, alternativas, contexto e idioma em pista geometricamente independente', () => {
+    const input = fixture([...overlappingLane, ...localColumn([...headings, ...context, ...questions])]);
+    const readingPage = input.source.pages[0].source.source.source;
+    expect(readingPage).toMatchObject({ kind: 'AMBIGUOUS', bands: [{ localOnly: true }] });
+    expect(readingPage.unresolved).toHaveLength(2);
+    expect(readingPage.source.lines.flatMap(line => line.items)).toHaveLength(overlappingLane.length +
+      headings.length + context.length + questions.length);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.objective.questions.map(q => [q.originalNumber, q.structure, q.alternatives.length]))
+      .toEqual([['008', 'COMPLETE', 5], ['009', 'COMPLETE', 5]]);
+    expect(out.objective.contexts.map(c => c.source.association)).toEqual(['CONFIRMED']);
+    expect(out.candidates.map(c => [c.status, c.language])).toEqual([['RESOLVED', 'INGLES'], ['RESOLVED', 'INGLES']]);
+
+    Object.assign(readingPage.bands[0], { localOnly: undefined });
+    rejectEnding(input);
+  });
+
+  it('rejeita vincular o contexto a uma pista recuperada sem ordem relativa demonstrada', () => {
+    const input = fixture([
+      ...overlappingLane,
+      ...localColumn([...headings, 'Texto para as questões 008 e 046', context[1], ...questions.slice(0, 6), end], 231, 755, 140),
+      ...localColumn(['Questao 046. Pergunta independente.', ...options, end], 405, 689, 155),
+    ]);
+    const readingPage = input.source.pages[0].source.source.source;
+    expect(readingPage.readingOrder.map(entry => entry.columnIndex)).toEqual([1, 2]);
+    expect(input.contexts[0].targets.map(({ status }) => status)).toEqual(['RESOLVED', 'INCOMPATIBLE_POSITION']);
+    const { objective } = extractEnemForeignLanguage(input);
+    expect(objective.contexts[0].source.association).toBe('PARTIAL');
+    expect(objective.questions.map(question => [question.originalNumber, question.area])).toEqual([
+      ['008', 'LINGUAGENS'], ['046', null],
+    ]);
+    expect(objective.questions[1].issues).not.toContain('CONTRADICTORY_SECTION');
+  });
+
+  it('conserva a interrupção entre páginas quando a questão começou em uma pista recuperada', () => {
+    const input = fixture([...overlappingLane,
+      ...localColumn([...headings, ...questions.slice(0, 6), 'Complemento da última alternativa.'])], column([end], 700));
+    const [question] = input.source.questions;
+    expect(question.original.source.end.reason).toBe('SPATIAL_INTERRUPTION');
+    expect(question).toMatchObject({ end: 'INTERRUPTED', continuation: 'UNDETERMINED', extensions: [] });
+    expect(extractEnemForeignLanguage(input).candidates[0]).toMatchObject({ status: 'SUSPENDED', language: null });
+  });
+
+  it('mantém proteção global quando uma faixa local coexiste com texto sem posição', () => {
+    const withoutGeometry = { ...text('Texto sem posição', 270, 610, 35), transform: [10, 0, 10, 0, 270, 610] as const };
+    const input = fixture([...overlappingLane, ...localColumn([...headings, ...context, ...questions]), withoutGeometry]);
+    expect(input.source.pages[0].source.source.source.bands[0].localOnly).toBe(true);
+    const out = extractEnemForeignLanguage(input);
+    expect(out.candidates).toEqual([]);
+    expect(out.objective.questions.map(question => [question.originalNumber, question.structure]))
+      .toEqual([['008', 'AMBIGUOUS'], ['009', 'AMBIGUOUS']]);
+    expect(out.objective.contexts.map(context => context.source.association)).toEqual(['REJECTED']);
+  });
+});
 
 describe('escopos e identidade linguística', () => {
   it.each([['INGLÊS', 'ESPANHOL'], ['ESPANHOL', 'INGLÊS']])('preserva variantes na ordem %s seguida de %s', (first, second) => {

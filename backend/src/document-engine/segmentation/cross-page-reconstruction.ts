@@ -66,7 +66,7 @@ function meaningfulText(line: CrossPageLine, piece = line.pieces[0]): boolean {
   return /\S/u.test(ownedText(line, piece));
 }
 
-function lastPositions(page: IndexedCrossPage): Map<CrossPageQuestion['anchor'], Position> {
+export function lastPositions(page: IndexedCrossPage): Map<CrossPageQuestion['anchor'], Position> {
   const tails = new Map<CrossPageQuestion['anchor'], Position>();
   for (let index = page.lines.length - 1; index >= 0; index--) {
     const line = page.lines[index];
@@ -82,6 +82,23 @@ function lastPositions(page: IndexedCrossPage): Map<CrossPageQuestion['anchor'],
   return tails;
 }
 
+export function initialQuestionEnding(original: CrossPageQuestion['original'], owner: CrossPageOwner | undefined):
+  Pick<CrossPageQuestion, 'end' | 'continuation'> {
+  switch (original.source.end.reason) {
+    case 'NEW_START':
+      return { end: 'NEXT_QUESTION', continuation: 'NONE' };
+    case 'EXPLICIT_END':
+      return { end: 'EXPLICIT_END', continuation: 'NONE' };
+    case 'PAGE_END':
+      if (original.stem.status !== 'AMBIGUOUS' && !original.ambiguous.length && owner?.kind !== 'SEGMENT_UNASSOCIATED' &&
+          ((owner?.kind !== 'ALTERNATIVE_BODY' && owner?.kind !== 'ALTERNATIVE_MARKER') ||
+            original.alternatives.at(-1)?.end.continuation === 'POSSIBLE')) {
+        return { end: 'PAGE_END', continuation: 'POSSIBLE' };
+      }
+  }
+  return { end: 'INTERRUPTED', continuation: 'UNDETERMINED' };
+}
+
 function asObservation(line: Line, index: number, piece = line.pieces[0]): AlternativeTextPiece {
   return { unit: line.unit, unitIndex: index, range: piece.range, lineBreakAfter: piece.lineBreakAfter };
 }
@@ -94,7 +111,7 @@ function samePrefixLane(previous: Line, next: Line): boolean {
     Math.abs(a.line.viewportAngle - b.line.viewportAngle) <= Math.PI / 36;
 }
 
-function readPrefix(page: IndexedCrossPage): { lines: { line: Line; index: number }[]; stop: Stop } {
+export function readPrefix(page: IndexedCrossPage): { lines: { line: Line; index: number }[]; stop: Stop } {
   const lines: { line: Line; index: number }[] = [];
   let previous: Line | undefined;
   for (const [index, line] of page.lines.entries()) {
@@ -112,8 +129,14 @@ function readPrefix(page: IndexedCrossPage): { lines: { line: Line; index: numbe
   return { lines, stop: null };
 }
 
-function hasReliableOrder(page: IndexedCrossPage): boolean {
+export function hasReliableOrder(page: IndexedCrossPage): boolean {
   return page.source.source.source.kind !== 'AMBIGUOUS' && page.unresolved.length === 0;
+}
+
+export function questionEndingAtStop(stop: CrossPageBoundary['prefixStop']): Pick<CrossPageQuestion, 'end' | 'continuation'> {
+  if (stop === 'NEW_QUESTION') return { end: 'NEXT_QUESTION', continuation: 'NONE' };
+  if (stop === 'EXPLICIT_END') return { end: 'EXPLICIT_END', continuation: 'NONE' };
+  return { end: 'INTERRUPTED', continuation: 'UNDETERMINED' };
 }
 
 function ordinal(value: string): { family: string; number: number } {
@@ -317,8 +340,7 @@ export function reconstructPdfCrossPageQuestions(
     });
     if (stop) {
       finishOption(option);
-      question.end = stop === 'NEW_QUESTION' ? 'NEXT_QUESTION' : stop === 'EXPLICIT_END' ? 'EXPLICIT_END' : 'INTERRUPTED';
-      question.continuation = stop === 'NEW_QUESTION' || stop === 'EXPLICIT_END' ? 'NONE' : 'UNDETERMINED';
+      Object.assign(question, questionEndingAtStop(stop));
       return undefined;
     }
     return { question, last, option, history };
@@ -335,10 +357,9 @@ export function reconstructPdfCrossPageQuestions(
         if (cursor) {
           finishOption(cursor.option);
           if (cursor.question.continuation === 'POSSIBLE') {
-            cursor.question.end = boundary.evidence.includes('NEW_QUESTION') ? 'NEXT_QUESTION'
-              : boundary.evidence.includes('EXPLICIT_END') ? 'EXPLICIT_END' : 'INTERRUPTED';
-            cursor.question.continuation = boundary.evidence.includes('NEW_QUESTION') || boundary.evidence.includes('EXPLICIT_END')
-              ? 'NONE' : 'UNDETERMINED';
+            const stop = boundary.evidence.includes('NEW_QUESTION') ? 'NEW_QUESTION'
+              : boundary.evidence.includes('EXPLICIT_END') ? 'EXPLICIT_END' : undefined;
+            Object.assign(cursor.question, questionEndingAtStop(stop));
           }
         }
         cursor = undefined;
@@ -347,22 +368,11 @@ export function reconstructPdfCrossPageQuestions(
 
     const positions = page.questions.length > 0 ? lastPositions(page) : undefined;
     for (const { anchor, original } of page.questions) {
-      const end = original.source.end.reason;
-      const question: Question = { anchor, original, extensions: [],
-        end: end === 'PAGE_END' ? 'PAGE_END' : end === 'NEW_START' ? 'NEXT_QUESTION' : end === 'EXPLICIT_END' ? 'EXPLICIT_END' : 'INTERRUPTED',
-        continuation: original.source.end.continuation,
-        tail: null,
-      };
       const originalOption = original.alternatives.at(-1);
-      const last = positions?.get(question.anchor) ?? null;
+      const last = positions?.get(anchor) ?? null;
       const owner = last?.piece.owner;
+      const question: Question = { anchor, original, extensions: [], tail: null, ...initialQuestionEnding(original, owner) };
       const isOption = owner?.kind === 'ALTERNATIVE_BODY' || owner?.kind === 'ALTERNATIVE_MARKER';
-      if (question.continuation === 'POSSIBLE' && (original.stem.status === 'AMBIGUOUS' ||
-          original.ambiguous.length > 0 || owner?.kind === 'SEGMENT_UNASSOCIATED' ||
-          (isOption && originalOption?.end.continuation !== 'POSSIBLE'))) {
-        question.continuation = 'UNDETERMINED';
-        question.end = 'INTERRUPTED';
-      }
       const option = isOption
         ? { anchor: owner.alternative, fromContinuation: false, hasBody: originalOption?.hasBody ?? false } : undefined;
       question.tail = tail(option, last);

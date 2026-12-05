@@ -51,6 +51,8 @@ export interface ReconstructedPdfTextLine {
   readonly pageNumber: number;
   readonly direction: 'ltr' | 'rtl';
   readonly viewportAngle: number;
+  /** O início desta linha pode ser o sufixo de uma junção espacial inconclusiva. */
+  readonly association?: 'INCONCLUSIVE_CORRIDOR';
   /** Ordem local dos fragmentos usados na composição da linha. */
   readonly items: readonly NormalizedPdfTextItem[];
   readonly separators: readonly PdfTextSeparator[];

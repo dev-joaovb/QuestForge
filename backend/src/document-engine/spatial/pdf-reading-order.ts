@@ -1,7 +1,7 @@
 import { DOCUMENT_VALIDATION_LIMITS as LIMITS } from '../validators/document-validation-limits.ts';
 import { MAX_PDF_SPATIAL_RECORDS } from './pdf-spatial-limits.ts';
 import {
-  acrossGutters, compactSingleRuns, compareBlockIds, findReadingRuns, stableColumnCount,
+  acrossGutters, compactSingleRuns, compareBlockIds, findReadingRuns, hasIndependentLanes, stableColumnCount,
   type MeasuredReadingBlock, type ReadingRun,
 } from './pdf-reading-bands.ts';
 import {
@@ -157,7 +157,13 @@ export function reconstructPdfReadingOrder(source: ReconstructedPdfTextPage): Pd
   const ordered: OrderedPdfReadingBlock[] = [];
   const unresolved: UnresolvedPdfReadingBlock[] = [];
   const measured: MeasuredReadingBlock[] = [];
-  for (const block of [...source.blocks].sort(compareBlockIds)) {
+  const blocks: readonly ReconstructedPdfTextBlock[] = source.blocks;
+  for (const block of [...blocks].sort(compareBlockIds)) {
+    if (block.lines.some(line => line.association === 'INCONCLUSIVE_CORRIDOR')) {
+      unresolved.push({ block, bandIndex: null, reason: 'ANALYSIS_LIMIT' });
+      report({ code: 'ANALYSIS_LIMIT', blockId: block.id });
+      continue;
+    }
     if (!Number.isFinite(block.viewportAngle) || Math.abs(block.viewportAngle) > MAX_UPRIGHT_ANGLE) {
       unresolved.push({ block, bandIndex: null, reason: 'UNSUPPORTED_ORIENTATION' });
       report({ code: 'UNSUPPORTED_ORIENTATION', blockId: block.id });
@@ -192,29 +198,30 @@ export function reconstructPdfReadingOrder(source: ReconstructedPdfTextPage): Pd
       const index = bands.length;
       const direction = bandDirection(run);
       const reason = run.issue ?? (direction === 'MIXED' ? 'MIXED_DIRECTION' : undefined);
+      const localOnly = direction !== 'MIXED' && hasIndependentLanes(run);
+      const fullyAmbiguous = !!reason && !localOnly;
       bands.push({
-        index, kind: reason ? 'AMBIGUOUS' : kind, minY: run.minY, maxY: run.maxY, direction,
-        columns: reason || kind === 'SPANNING' ? [] : run.lanes.map((lane, index) => ({
+        index, kind: fullyAmbiguous ? 'AMBIGUOUS' : kind, minY: run.minY, maxY: run.maxY, direction,
+        ...(localOnly && { localOnly: true as const }),
+        columns: fullyAmbiguous || kind === 'SPANNING' ? [] : run.lanes.map((lane, index) => ({
           index, minX: lane.minX, maxX: lane.maxX,
         })),
       });
-      if (reason) {
-        report({ code: reason, bandIndex: index });
-        for (const lane of run.lanes) {
-          for (const { block } of lane.entries) {
-            unresolved.push({ block, bandIndex: index, reason });
-          }
-        }
-        continue;
-      }
-      if (kind === 'SPANNING') {
+      if (reason) report({ code: reason, bandIndex: index });
+      else if (kind === 'SPANNING') {
         spanning = true;
       } else {
         acceptedRuns.push(run);
       }
       for (let at = 0; at < run.lanes.length; at++) {
         const columnIndex = direction === 'rtl' ? run.lanes.length - 1 - at : at;
-        for (const entry of run.lanes[columnIndex].entries) {
+        const lane = run.lanes[columnIndex];
+        const unresolvedReason = fullyAmbiguous ? reason : localOnly ? lane.issue : undefined;
+        for (const entry of lane.entries) {
+          if (unresolvedReason) {
+            unresolved.push({ block: entry.block, bandIndex: index, reason: unresolvedReason });
+            continue;
+          }
           ordered.push({
             block: entry.block, bandIndex: index,
             columnIndex: kind === 'SPANNING' ? null : columnIndex,
