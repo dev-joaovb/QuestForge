@@ -3,6 +3,7 @@ import type {
   DocumentDimensions,
   DocumentRotation,
 } from '../contracts/index.ts';
+import type { DocumentVisualAsset } from '../contracts/index.ts';
 
 export interface PdfUserSpace {
   readonly unit: 'PDF_USER_UNIT';
@@ -28,6 +29,8 @@ export interface PdfSpatialTextItem {
   /** Índice de origem a partir de zero, incluindo posições de marcadores não textuais. */
   readonly sourceIndex: number;
   readonly text: string;
+  readonly source?: 'PDF_TEXT' | 'OCR';
+  readonly confidence?: number | null;
   readonly direction: 'ltr' | 'rtl' | 'ttb';
   readonly hasEOL: boolean;
   readonly fontName: string;
@@ -61,6 +64,9 @@ export interface PdfSpatialPage {
   /** Sequência original do PDF.js, anterior à ordenação de leitura. */
   readonly textItems: readonly PdfSpatialTextItem[];
   readonly fontStyles: readonly PdfSpatialFontStyle[];
+  readonly visualAssets?: readonly DocumentVisualAsset[];
+  /** Falhas focais de observabilidade visual; não invalidam a captura textual da página. */
+  readonly visualCaptureIssues?: readonly ('RENDER_UNAVAILABLE' | 'RENDER_FAILED' | 'VISUAL_LIMIT')[];
 }
 
 export interface PdfSpatialDocument {

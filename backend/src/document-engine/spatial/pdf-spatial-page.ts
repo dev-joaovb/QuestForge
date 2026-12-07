@@ -15,6 +15,10 @@ export type PdfSpatialPageSource = Pick<PDFPageProxy, 'pageNumber' | 'view' | 'r
     'width' | 'height' | 'transform'
   >;
   streamTextContent(options: getTextContentParameters): ReadableStream<unknown>;
+  render?: PDFPageProxy['render'];
+  getOperatorList?: PDFPageProxy['getOperatorList'];
+  readonly imageCoordinates?: unknown;
+  readonly recordedBBoxes?: unknown;
 };
 
 export interface PdfSpatialBudget {
@@ -117,6 +121,7 @@ function captureTextItem(
     pageNumber,
     sourceIndex,
     text: str,
+    source: 'PDF_TEXT',
     direction: dir,
     hasEOL,
     fontName,

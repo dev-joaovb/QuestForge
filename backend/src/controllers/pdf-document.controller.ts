@@ -55,14 +55,20 @@ export function createPdfDocumentController(
         return;
       }
 
+      const abortController = new AbortController();
+      const onClose = () => { if (!res.writableEnded) abortController.abort(); };
+      res.once('close', onClose);
       try {
         const document = await pdfDocumentService.uploadAndProcessPdf(
           req.user.id,
-          req.pdfUploadFile
+          req.pdfUploadFile,
+          abortController.signal
         );
         res.status(201).json({ document });
       } catch (error) {
         handlePdfDocumentControllerError(error, req, res);
+      } finally {
+        res.off('close', onClose);
       }
     },
 
@@ -84,14 +90,20 @@ export function createPdfDocumentController(
         return;
       }
 
+      const abortController = new AbortController();
+      const onClose = () => { if (!res.writableEnded) abortController.abort(); };
+      res.once('close', onClose);
       try {
         const document = await pdfDocumentService.processDocumentOcr(
           req.user.id,
-          documentId
+          documentId,
+          abortController.signal
         );
         res.status(200).json({ document });
       } catch (error) {
         handlePdfDocumentControllerError(error, req, res);
+      } finally {
+        res.off('close', onClose);
       }
     },
 

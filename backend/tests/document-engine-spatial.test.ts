@@ -179,15 +179,15 @@ describe('captura espacial — elementos textuais', () => {
     expect(page.streamTextContent).toHaveBeenCalledWith({ includeMarkedContent: true, disableNormalization: true });
     expect(result.textItems).toEqual([
       {
-        pageNumber: 1, sourceIndex: 1, text: first.str, direction: 'ltr', hasEOL: false,
+        pageNumber: 1, sourceIndex: 1, text: first.str, source: 'PDF_TEXT', direction: 'ltr', hasEOL: false,
         width: 85.25, height: 11, origin: [45, 680], transform: [10, 2, -3, 11, 45, 680], fontName: 'f1',
       },
       {
-        pageNumber: 1, sourceIndex: 2, text: '', direction: 'rtl', hasEOL: true,
+        pageNumber: 1, sourceIndex: 2, text: '', source: 'PDF_TEXT', direction: 'rtl', hasEOL: true,
         width: 0, height: 0, origin: [-4.5, 200], transform: rotation, fontName: 'f1',
       },
       {
-        pageNumber: 1, sourceIndex: 4, text: ' ', direction: 'ttb', hasEOL: false,
+        pageNumber: 1, sourceIndex: 4, text: ' ', source: 'PDF_TEXT', direction: 'ttb', hasEOL: false,
         width: 0, height: 9.5, origin: [45, 680], transform: [10, 2, -3, 11, 45, 680], fontName: 'f1',
       },
     ]);

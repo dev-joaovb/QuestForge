@@ -6,6 +6,8 @@ import type { PdfDocument, User, UserSession } from '@prisma/client';
 import { createApp } from '../src/app.ts';
 import { AuthService } from '../src/services/auth.service.ts';
 import { PdfDocumentService } from '../src/services/pdf-document.service.ts';
+import type { IDocumentProcessingOrchestrator } from '../src/services/document-processing-orchestrator.ts';
+import { PdfJsTextExtractor } from '../src/utils/pdf-extractor.ts';
 import { UnconfiguredOcrService } from '../src/services/ocr.service.ts';
 import { PdfDocumentDomainError } from '../src/types/pdf-document.types.ts';
 import { CSRF_HEADER_EXPECTED_VALUE } from '../src/middlewares/csrf.middleware.ts';
@@ -38,6 +40,16 @@ import type {
   ExtractedQuestionDraft,
 } from '../src/types/ai-extraction.types.ts';
 import { buildRealPdfBuffer } from './helpers/pdf-test.helper.ts';
+
+function testTextOrchestrator(): IDocumentProcessingOrchestrator {
+  const extractor = new PdfJsTextExtractor();
+  return { async process({ bytes }) {
+    const output = await extractor.extractDigitalText(bytes, { maxPages: 5, timeoutMs: 10000 });
+    return { status: output.requiresOcr ? 'NEEDS_OCR' : 'COMPLETED', pageCount: output.pageCount,
+      extractedText: output.extractedText ?? '', extractedCharCount: output.extractedCharCount,
+      requiresOcr: output.requiresOcr, extractionRunId: 'route-test-run' };
+  } };
+}
 
 class MockAiQuestionExtractionService implements IAiQuestionExtractionService {
   public available = true;
@@ -483,6 +495,7 @@ describe('Rotas HTTP de Documentos PDF — /api/documents (backend/tests/pdf-doc
       pdfDocumentRepository: pdfRepo,
       storageService: storage,
       ocrService: new UnconfiguredOcrService(),
+      documentProcessingOrchestrator: testTextOrchestrator(),
       maxFileSizeBytes: MAX_TEST_FILE_BYTES,
       maxPages: 5,
       extractionTimeoutMs: 10000,
@@ -1011,6 +1024,7 @@ describe('Rotas HTTP de Documentos PDF — /api/documents (backend/tests/pdf-doc
           text: 'Texto reconhecido com sucesso.',
         }),
       }),
+      documentProcessingOrchestrator: testTextOrchestrator(),
     });
 
     const configuredOcrApp = createApp({

@@ -32,6 +32,10 @@ import {
   type IPdfDocumentRepository,
 } from '../repositories/pdf-document.repository.ts';
 import { logger } from '../utils/logger.ts';
+import { getPrismaClient } from '../config/database.ts';
+import { DocumentVisualAssetService } from './document-visual-asset.service.ts';
+import { PdfDocumentVisualCaptureService } from './pdf-document-visual-capture.service.ts';
+import { DocumentProcessingOrchestrator, type IDocumentProcessingOrchestrator } from './document-processing-orchestrator.ts';
 
 export interface PdfDocumentServiceDependencies {
   pdfDocumentRepository?: IPdfDocumentRepository;
@@ -42,6 +46,7 @@ export interface PdfDocumentServiceDependencies {
   maxFileSizeBytes?: number;
   maxPages?: number;
   extractionTimeoutMs?: number;
+  documentProcessingOrchestrator?: IDocumentProcessingOrchestrator;
   now?: () => Date;
 }
 
@@ -77,6 +82,7 @@ export class PdfDocumentService {
   private readonly maxPages?: number;
   private readonly extractionTimeoutMs?: number;
   private readonly now: () => Date;
+  private documentProcessingOrchestrator?: IDocumentProcessingOrchestrator;
 
   constructor(deps: PdfDocumentServiceDependencies = {}) {
     this.repository = deps.pdfDocumentRepository ?? new PrismaPdfDocumentRepository();
@@ -88,6 +94,17 @@ export class PdfDocumentService {
     this.maxPages = deps.maxPages;
     this.extractionTimeoutMs = deps.extractionTimeoutMs;
     this.now = deps.now ?? (() => new Date());
+    this.documentProcessingOrchestrator = deps.documentProcessingOrchestrator;
+  }
+
+  private getDocumentProcessingOrchestrator(): IDocumentProcessingOrchestrator {
+    if (!this.documentProcessingOrchestrator) {
+      const assets = new DocumentVisualAssetService(getPrismaClient(), this.storage);
+      this.documentProcessingOrchestrator = new DocumentProcessingOrchestrator(
+        new PdfDocumentVisualCaptureService(assets, this.ocrService),
+      );
+    }
+    return this.documentProcessingOrchestrator;
   }
 
   getOcrServiceStatus(): OcrServiceStatus {
@@ -96,7 +113,8 @@ export class PdfDocumentService {
 
   async uploadAndProcessPdf(
     actorUserId: string,
-    fileInput: PdfUploadFileInput
+    fileInput: PdfUploadFileInput,
+    signal?: AbortSignal,
   ): Promise<PdfDocumentDetailDTO> {
     if (!actorUserId || actorUserId.trim() === '') {
       throw new PdfDocumentDomainError(
@@ -160,22 +178,20 @@ export class PdfDocumentService {
     await this.repository.markProcessing(record.id);
 
     try {
-      const extractionResult = await this.extractor.extractDigitalText(
-        fileInput.buffer,
-        {
-          maxPages: this.maxPages,
-          timeoutMs: this.extractionTimeoutMs,
-        }
-      );
-
-      const finalStatus = extractionResult.requiresOcr ? 'NEEDS_OCR' : 'COMPLETED';
+      const extractionResult = await this.getDocumentProcessingOrchestrator().process({
+        sourceDocumentId: record.id, bytes: fileInput.buffer, signal,
+        enableSpatialOcr: this.autoProcessOcrOnUpload,
+        limits: { ...(this.maxPages ? { maxPages: this.maxPages } : {}),
+          ...(this.extractionTimeoutMs ? { timeoutMs: this.extractionTimeoutMs } : {}) },
+      });
 
       const completedRecord = await this.repository.markExtractionCompleted(
         record.id,
         {
-          status: finalStatus,
+          status: extractionResult.status,
           pageCount: extractionResult.pageCount,
-          extractedText: extractionResult.extractedText,
+          extractedText: extractionResult.requiresOcr && !extractionResult.extractedText.trim()
+            ? null : extractionResult.extractedText,
           extractedCharCount: extractionResult.extractedCharCount,
           requiresOcr: extractionResult.requiresOcr,
           processedAt: this.now(),
@@ -186,28 +202,18 @@ export class PdfDocumentService {
         documentId: completedRecord.id,
         userId: actorUserId,
         status: completedRecord.status,
-        classification: extractionResult.classification,
+        classification: extractionResult.status,
         pageCount: completedRecord.pageCount,
         extractedCharCount: completedRecord.extractedCharCount,
         requiresOcr: completedRecord.requiresOcr,
       });
 
-      if (
-        extractionResult.requiresOcr &&
-        this.autoProcessOcrOnUpload &&
-        this.ocrService.isAvailable()
-      ) {
-        return await this.processDocumentOcr(actorUserId, completedRecord.id);
-      }
-
       return toPdfDocumentDetailDTO(completedRecord);
     } catch (extractionError) {
       const sanitizedError = sanitizeProcessingErrorMessage(extractionError);
-      const failedRecord = await this.repository.markFailed(
-        record.id,
-        sanitizedError,
-        this.now()
-      );
+      const failedRecord = signal?.aborted && this.repository.markCancelled
+        ? await this.repository.markCancelled(record.id, this.now())
+        : await this.repository.markFailed(record.id, sanitizedError, this.now());
 
       logger.warn('pdf_document_processing_failed', {
         documentId: failedRecord.id,
@@ -231,7 +237,8 @@ export class PdfDocumentService {
    */
   async processDocumentOcr(
     actorUserId: string,
-    documentId: string
+    documentId: string,
+    signal?: AbortSignal,
   ): Promise<PdfDocumentDetailDTO> {
     if (!actorUserId || actorUserId.trim() === '') {
       throw new PdfDocumentDomainError(
@@ -349,33 +356,22 @@ export class PdfDocumentService {
     }
 
     try {
-      const pageStream =
-        typeof this.extractor.createOcrPageStream === 'function'
-          ? this.extractor.createOcrPageStream(pdfBuffer, {
-              maxPages: this.maxPages,
-              timeoutMs: this.extractionTimeoutMs,
-            })
-          : new PdfJsTextExtractor().createOcrPageStream(pdfBuffer, {
-              maxPages: this.maxPages,
-              timeoutMs: this.extractionTimeoutMs,
-            });
-
-      const ocrResult = await this.ocrService.extractTextFromDocumentPages(
-        pageStream,
-        {
-          maxPages: this.maxPages,
-          timeoutMs: this.extractionTimeoutMs,
-        }
-      );
+      const ocrResult = await this.getDocumentProcessingOrchestrator().process({
+        sourceDocumentId: existing.id, bytes: pdfBuffer, signal,
+        enableSpatialOcr: true,
+        limits: { ...(this.maxPages ? { maxPages: this.maxPages } : {}),
+          ...(this.extractionTimeoutMs ? { timeoutMs: this.extractionTimeoutMs } : {}) },
+      });
 
       const completedRecord = await this.repository.markExtractionCompleted(
         existing.id,
         {
-          status: 'COMPLETED',
+          status: ocrResult.status,
           pageCount: ocrResult.pageCount,
-          extractedText: ocrResult.extractedText,
+          extractedText: ocrResult.requiresOcr && !ocrResult.extractedText.trim()
+            ? null : ocrResult.extractedText,
           extractedCharCount: ocrResult.extractedCharCount,
-          requiresOcr: false,
+          requiresOcr: ocrResult.requiresOcr,
           processedAt: this.now(),
         }
       );
@@ -383,13 +379,17 @@ export class PdfDocumentService {
       logger.info('pdf_document_ocr_completed', {
         documentId: completedRecord.id,
         userId: actorUserId,
-        providerName: ocrResult.providerName,
+        providerName: this.ocrService.getStatus().providerName,
         pageCount: completedRecord.pageCount,
         extractedCharCount: completedRecord.extractedCharCount,
       });
 
       return toPdfDocumentDetailDTO(completedRecord);
     } catch (ocrError) {
+      if (signal?.aborted && this.repository.markCancelled) {
+        const cancelledRecord = await this.repository.markCancelled(existing.id, this.now());
+        return toPdfDocumentDetailDTO(cancelledRecord);
+      }
       if (
         ocrError instanceof PdfDocumentDomainError &&
         ocrError.code === 'OCR_UNAVAILABLE'

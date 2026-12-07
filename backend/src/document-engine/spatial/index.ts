@@ -1,4 +1,6 @@
 export { PdfSpatialCapture } from './pdf-spatial-capture.ts';
+export { PdfVisualPageCapture, PdfVisualCaptureError, PDF_VISUAL_CAPTURE_LIMITS } from './pdf-visual-page-capture.ts';
+export type { CapturedPdfVisualAsset, PdfVisualPageCaptureOptions, PdfVisualPageCaptureResult } from './pdf-visual-page-capture.ts';
 export type { PdfSpatialDocumentLoader, PdfSpatialLoadingTask } from './pdf-spatial-capture.ts';
 export { PdfSpatialCaptureError } from './pdf-spatial.types.ts';
 export type {

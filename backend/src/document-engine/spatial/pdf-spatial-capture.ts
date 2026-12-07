@@ -22,6 +22,7 @@ import {
   type PdfSpatialPage,
   type PdfSpatialTextItem,
 } from './pdf-spatial.types.ts';
+import { PdfVisualPageCapture } from './pdf-visual-page-capture.ts';
 
 // Tetos de tamanho e prazo do processamento de PDFs já adotados pelo backend.
 const MAX_PDF_BYTES = 100 * 1024 * 1024;
@@ -135,7 +136,10 @@ async function capturePage(
 
 /** Captura espacial isolada para PDF digital, com um único leitor de página ativo. */
 export class PdfSpatialCapture {
-  constructor(private readonly loadDocument?: PdfSpatialDocumentLoader) {}
+  constructor(
+    private readonly loadDocument?: PdfSpatialDocumentLoader,
+    private readonly visualCapture?: PdfVisualPageCapture,
+  ) {}
 
   async capture(data: Uint8Array, options: PdfSpatialCaptureOptions = {}): Promise<PdfSpatialDocument> {
     const maxBytes = limit(options.maxBytes, DEFAULT_MAX_PDF_SIZE_BYTES, MAX_PDF_BYTES);
@@ -205,7 +209,25 @@ export class PdfSpatialCapture {
         }
         try {
           checkDeadline();
-          pages.push(await capturePage(page, pageNumber, budget, signal));
+          const spatialPage = await capturePage(page, pageNumber, budget, signal);
+          if (this.visualCapture) {
+            try {
+              const visual = await this.visualCapture.capturePage(page, spatialPage, signal);
+              pages.push({ ...spatialPage, textItems: [...spatialPage.textItems, ...visual.ocrTextItems],
+                visualAssets: visual.assets });
+              budget.addRecords(visual.ocrTextItems.length + visual.assets.length);
+              budget.addCharacters(visual.ocrTextItems.reduce((sum, item) => sum + item.text.length, 0));
+            } catch (error) {
+              if (signal.aborted || (error instanceof Error && error.name === 'PdfVisualCaptureError' &&
+                  'code' in error && error.code === 'CANCELLED')) throw error;
+              const code = error instanceof Error && 'code' in error &&
+                (error.code === 'RENDER_UNAVAILABLE' || error.code === 'VISUAL_LIMIT')
+                ? error.code : 'RENDER_FAILED';
+              pages.push({ ...spatialPage, visualAssets: [], visualCaptureIssues: [code] });
+            }
+          } else {
+            pages.push(spatialPage);
+          }
         } finally {
           cleanPage(page);
         }

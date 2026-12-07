@@ -225,7 +225,7 @@ describe('Document Engine — contratos documentais', () => {
   it('CT-12: padroniza reconhecimento e extracao', () => {
     expectTypeOf<DocumentExtractor['detect']>()
       .toEqualTypeOf<
-        (document: DocumentLayout) =>
+        (document: DocumentLayout, context?: import('../src/document-engine/pipeline/document-processing-evidence.types.ts').DocumentExtractorExecutionContext) =>
           Promise<DocumentDetectionResult>
       >();
 
@@ -234,6 +234,7 @@ describe('Document Engine — contratos documentais', () => {
         (
           document: DocumentLayout,
           options: DocumentExtractionOptions,
+          context?: import('../src/document-engine/pipeline/document-processing-evidence.types.ts').DocumentExtractorExecutionContext,
         ) => Promise<DocumentExtractionResult>
       >();
   });

@@ -24,9 +24,14 @@ export type DocumentRegionType =
   | 'ALTERNATIVE'
   | 'SHARED_CONTEXT'
   | 'IMAGE'
+  | 'ILLUSTRATION'
+  | 'GRAPH'
   | 'CHART'
   | 'TABLE'
   | 'FORMULA'
+  | 'MAP'
+  | 'DIAGRAM'
+  | 'CARTOON'
   | 'CAPTION'
   | 'UNKNOWN';
 

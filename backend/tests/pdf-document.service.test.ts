@@ -23,6 +23,7 @@ import type {
   IPdfDocumentRepository,
 } from '../src/repositories/pdf-document.repository.ts';
 import { PdfDocumentService } from '../src/services/pdf-document.service.ts';
+import type { IDocumentProcessingOrchestrator } from '../src/services/document-processing-orchestrator.ts';
 import { sanitizeLogMeta } from '../src/utils/logger.ts';
 import { buildRealPdfBuffer } from './helpers/pdf-test.helper.ts';
 
@@ -198,6 +199,15 @@ class InMemoryPdfDocumentRepository implements IPdfDocumentRepository {
   }
 }
 
+function legacyTextPipeline(extractor: PdfJsTextExtractor, limits: { maxPages?: number; timeoutMs?: number } = {}): IDocumentProcessingOrchestrator {
+  return { async process({ bytes }) {
+    const output = await extractor.extractDigitalText(bytes, limits);
+    return { status: output.requiresOcr ? 'NEEDS_OCR' : 'COMPLETED', pageCount: output.pageCount,
+      extractedText: output.extractedText ?? '', extractedCharCount: output.extractedCharCount,
+      requiresOcr: output.requiresOcr, extractionRunId: 'test-run' };
+  } };
+}
+
 describe('Etapa 3.1 — Validação, Armazenamento Privado e Extração Básica de PDF (backend/tests/pdf-document.service.test.ts)', () => {
   const USER_A = 'user-owner-a';
   const USER_B = 'user-other-b';
@@ -215,6 +225,7 @@ describe('Etapa 3.1 — Validação, Armazenamento Privado e Extração Básica 
       pdfDocumentRepository: repo,
       storageService: storage,
       pdfTextExtractor: extractor,
+      documentProcessingOrchestrator: legacyTextPipeline(extractor, { maxPages: 5, timeoutMs: 10000 }),
       maxFileSizeBytes: 5 * 1024 * 1024, // 5 MB para testes
       maxPages: 5,
       extractionTimeoutMs: 10000,
@@ -501,6 +512,7 @@ describe('Etapa 3.1 — Validação, Armazenamento Privado e Extração Básica 
       pdfDocumentRepository: repo,
       storageService: storage,
       pdfTextExtractor: new PdfJsTextExtractor(slowLoader),
+      documentProcessingOrchestrator: legacyTextPipeline(new PdfJsTextExtractor(slowLoader), { timeoutMs: 40 }),
       extractionTimeoutMs: 40,
     });
 
