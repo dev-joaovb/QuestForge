@@ -26,7 +26,7 @@ export interface CreatePdfDocumentRecordInput {
 }
 
 export interface CompletePdfExtractionInput {
-  status: 'COMPLETED' | 'NEEDS_OCR';
+  status: 'COMPLETED' | 'PARTIAL' | 'NEEDS_OCR';
   pageCount: number;
   extractedText: string | null;
   extractedCharCount: number;
@@ -42,7 +42,7 @@ export interface FindPdfDocumentsParams {
 }
 
 export const OCR_ACQUIRABLE_STATUSES: readonly DocumentProcessingStatus[] = [
-  'NEEDS_OCR',
+  'NEEDS_OCR', 'PARTIAL',
   'FAILED',
 ] as const;
 
@@ -63,6 +63,7 @@ export interface IPdfDocumentRepository {
     data: CompletePdfExtractionInput
   ): Promise<PdfDocument>;
   markFailed(id: string, sanitizedErrorMessage: string, processedAt: Date): Promise<PdfDocument>;
+  markCancelled?(id: string, processedAt: Date): Promise<PdfDocument>;
   deleteById(id: string): Promise<void>;
 }
 
@@ -229,6 +230,13 @@ export class PrismaPdfDocumentRepository implements IPdfDocumentRepository {
         processedAt,
       },
     });
+  }
+
+  async markCancelled(id: string, processedAt: Date): Promise<PdfDocument> {
+    const prisma = this.prismaGetter();
+    return prisma.pdfDocument.update({ where: { id }, data: {
+      status: 'CANCELLED', errorMessage: 'Processamento cancelado.', processedAt,
+    } });
   }
 
   async deleteById(id: string): Promise<void> {

@@ -21,17 +21,20 @@ import {
 import {
   documentRegionReferenceSchema,
   documentRegionReferencesSchema,
+  documentAffineTransformSchema,
 } from './document-geometry.schema.ts';
 
 export const documentVisualAssetTypeSchema = z.enum([
   'IMAGE',
   'ILLUSTRATION',
+  'GRAPH',
   'CHART',
   'TABLE',
   'FORMULA',
   'MAP',
   'DIAGRAM',
   'COMIC',
+  'CARTOON',
   'UNKNOWN',
 ]);
 
@@ -55,6 +58,7 @@ export const documentVisualAssetSchema = z
   .object({
     id: documentIdentifierSchema,
     source: documentRegionReferenceSchema,
+    sourceToAssetTransform: documentAffineTransformSchema.optional(),
     type: documentVisualAssetTypeSchema,
     extractionMethod: documentVisualExtractionMethodSchema,
     mimeType: documentVisualMimeTypeSchema,

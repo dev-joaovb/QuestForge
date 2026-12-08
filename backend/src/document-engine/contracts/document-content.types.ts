@@ -1,16 +1,19 @@
 import type {
   DocumentRegionReference,
+  DocumentAffineTransform,
 } from './document-geometry.types.ts';
 
 export type DocumentVisualAssetType =
   | 'IMAGE'
   | 'ILLUSTRATION'
+  | 'GRAPH'
   | 'CHART'
   | 'TABLE'
   | 'FORMULA'
   | 'MAP'
   | 'DIAGRAM'
   | 'COMIC'
+  | 'CARTOON'
   | 'UNKNOWN';
 
 export type DocumentVisualExtractionMethod =
@@ -29,6 +32,8 @@ export type DocumentVisualMimeType =
 export interface DocumentVisualAsset {
   readonly id: string;
   readonly source: DocumentRegionReference;
+  /** Mapeia coordenadas do PDF original para pixels do ativo rasterizado. */
+  readonly sourceToAssetTransform?: DocumentAffineTransform;
   readonly type: DocumentVisualAssetType;
   readonly extractionMethod: DocumentVisualExtractionMethod;
   readonly mimeType: DocumentVisualMimeType;

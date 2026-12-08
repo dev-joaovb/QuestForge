@@ -7,6 +7,7 @@ import type {
   DocumentExtractionOptions,
   DocumentExtractionResult,
 } from './document-extraction.types.ts';
+import type { DocumentExtractorExecutionContext } from '../pipeline/document-processing-evidence.types.ts';
 
 /**
  * Contrato comum dos extratores documentais.
@@ -22,10 +23,12 @@ export interface DocumentExtractor {
 
   detect(
     document: DocumentLayout,
+    context?: DocumentExtractorExecutionContext,
   ): Promise<DocumentDetectionResult>;
 
   extract(
     document: DocumentLayout,
     options: DocumentExtractionOptions,
+    context?: DocumentExtractorExecutionContext,
   ): Promise<DocumentExtractionResult>;
 }

@@ -91,6 +91,20 @@ export interface OcrPageExtractionResult {
   confidence?: number | null;
 }
 
+export interface OcrSpatialWord {
+  text: string;
+  /** Coordenadas normalizadas na imagem da página preparada para OCR. */
+  boundingBox: { x: number; y: number; width: number; height: number };
+  confidence: number | null;
+}
+
+export interface OcrSpatialPageResult {
+  pageNumber: number;
+  width: number;
+  height: number;
+  words: OcrSpatialWord[];
+}
+
 export interface OcrDocumentExtractionResult {
   providerName: string;
   pageCount: number;

@@ -3,6 +3,7 @@ import {
   type OcrDocumentExtractionResult,
   type OcrExtractionOptions,
   type OcrPageExtractionResult,
+  type OcrSpatialPageResult,
   type OcrPagePayload,
   type OcrServiceStatus,
 } from '../types/pdf-document.types.ts';
@@ -27,6 +28,10 @@ export interface IOcrService {
     page: OcrPagePayload,
     options?: Partial<OcrExtractionOptions>
   ): Promise<OcrPageExtractionResult>;
+  extractSpatialLayoutFromPage?(
+    page: OcrPagePayload,
+    options?: Partial<OcrExtractionOptions>
+  ): Promise<OcrSpatialPageResult>;
   extractTextFromDocumentPages(
     pages: AsyncIterable<OcrPagePayload> | Iterable<OcrPagePayload>,
     options?: Partial<OcrExtractionOptions>
@@ -38,9 +43,15 @@ export type OcrPageRecognizerFn = (
   context: { signal: AbortSignal; language: string }
 ) => Promise<OcrPageExtractionResult>;
 
+export type OcrSpatialPageRecognizerFn = (
+  page: OcrPagePayload,
+  context: { signal: AbortSignal; language: string }
+) => Promise<OcrSpatialPageResult>;
+
 export interface ConfigurableOcrServiceOptions {
   providerName?: string;
   recognizer?: OcrPageRecognizerFn;
+  spatialRecognizer?: OcrSpatialPageRecognizerFn;
   awaitRecognizerTermination?: boolean;
   defaultLanguage?: string;
   maxPages?: number;
@@ -116,14 +127,16 @@ export class UnconfiguredOcrService implements IOcrService {
 export class ConfigurableOcrService implements IOcrService {
   private readonly providerName: string;
   private readonly recognizer?: OcrPageRecognizerFn;
+  private readonly spatialRecognizer?: OcrSpatialPageRecognizerFn;
   private readonly awaitRecognizerTermination: boolean;
   private readonly defaultLanguage: string;
   private readonly defaultMaxPages: number;
   private readonly defaultTimeoutMs: number;
 
   constructor(options: ConfigurableOcrServiceOptions = {}) {
-    this.providerName = options.providerName ?? (options.recognizer ? 'custom-ocr' : 'unconfigured');
+    this.providerName = options.providerName ?? (options.recognizer || options.spatialRecognizer ? 'custom-ocr' : 'unconfigured');
     this.recognizer = options.recognizer;
+    this.spatialRecognizer = options.spatialRecognizer;
     this.awaitRecognizerTermination = options.awaitRecognizerTermination ?? false;
     this.defaultLanguage = options.defaultLanguage ?? 'por';
     this.defaultMaxPages =
@@ -136,11 +149,11 @@ export class ConfigurableOcrService implements IOcrService {
   }
 
   isAvailable(): boolean {
-    return typeof this.recognizer === 'function';
+    return typeof this.recognizer === 'function' || typeof this.spatialRecognizer === 'function';
   }
 
   getStatus(): OcrServiceStatus {
-    if (!this.isAvailable()) {
+    if (!this.isAvailable() && !this.spatialRecognizer) {
       return {
         available: false,
         providerName: 'unconfigured',
@@ -154,6 +167,58 @@ export class ConfigurableOcrService implements IOcrService {
       providerName: this.providerName,
       message: `Serviço de OCR configurado com o provedor "${this.providerName}".`,
     };
+  }
+
+  async extractSpatialLayoutFromPage(
+    page: OcrPagePayload,
+    options?: Partial<OcrExtractionOptions>
+  ): Promise<OcrSpatialPageResult> {
+    if (!this.spatialRecognizer) {
+      try {
+        throw new PdfDocumentDomainError('OCR_UNAVAILABLE',
+          'O provedor OCR não disponibiliza coordenadas espaciais para esta página.', 503);
+      } finally {
+        await page.cleanup();
+      }
+    }
+    const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs;
+    const language = options?.language ?? this.defaultLanguage;
+    const abortController = new AbortController();
+    const signal = options?.signal ? AbortSignal.any([options.signal, abortController.signal]) : abortController.signal;
+    let timedOut = false;
+    const timeoutHandle = setTimeout(() => { timedOut = true; abortController.abort(); }, timeoutMs);
+    try {
+      const result = await (this.awaitRecognizerTermination
+        ? this.spatialRecognizer(page, { signal, language })
+        : raceWithSignal(this.spatialRecognizer(page, { signal, language }), signal));
+      if (!Number.isSafeInteger(page.width) || !Number.isSafeInteger(page.height) ||
+          result.pageNumber !== page.pageNumber || result.width !== page.width || result.height !== page.height ||
+          !Number.isSafeInteger(result.width) || !Number.isSafeInteger(result.height) ||
+          result.width! <= 0 || result.height! <= 0 || !Array.isArray(result.words)) {
+        throw new Error('INVALID_SPATIAL_OCR_RESULT');
+      }
+      for (const word of result.words) {
+        const box = word.boundingBox;
+        if (!word.text.trim() || !box || ![box.x, box.y, box.width, box.height].every(Number.isFinite) ||
+            box.x < 0 || box.y < 0 || box.width <= 0 || box.height <= 0 ||
+            box.x + box.width > 1.000001 || box.y + box.height > 1.000001 ||
+            (word.confidence !== null && (!Number.isFinite(word.confidence) || word.confidence < 0 || word.confidence > 1))) {
+          throw new Error('INVALID_SPATIAL_OCR_RESULT');
+        }
+      }
+      return result;
+    } catch (error) {
+      if (timedOut || signal.aborted) {
+        throw new PdfDocumentDomainError('OCR_EXTRACTION_TIMEOUT',
+          `O processamento de OCR excedeu o tempo limite de ${timeoutMs} ms.`, 400);
+      }
+      if (error instanceof PdfDocumentDomainError) throw error;
+      throw new PdfDocumentDomainError('OCR_EXTRACTION_FAILED',
+        `Falha ao processar OCR espacial na página ${page.pageNumber}.`, 400);
+    } finally {
+      clearTimeout(timeoutHandle);
+      await page.cleanup();
+    }
   }
 
   async extractTextFromPage(

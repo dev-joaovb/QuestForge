@@ -11,6 +11,8 @@ import {
   UnconfiguredOcrService,
 } from '../src/services/ocr.service.ts';
 import { PdfDocumentService } from '../src/services/pdf-document.service.ts';
+import type { IDocumentProcessingOrchestrator } from '../src/services/document-processing-orchestrator.ts';
+import type { IOcrService } from '../src/services/ocr.service.ts';
 import type {
   CompletePdfExtractionInput,
   CreatePdfDocumentRecordInput,
@@ -22,6 +24,25 @@ import type {
   StoredPrivateObjectInfo,
 } from '../src/services/storage.service.ts';
 import { buildRealPdfBuffer } from './helpers/pdf-test.helper.ts';
+
+function testOrchestrator(extractor: PdfJsTextExtractor, ocr: IOcrService): IDocumentProcessingOrchestrator {
+  return { async process({ sourceDocumentId, bytes, signal, limits, enableSpatialOcr }) {
+    const digital = await extractor.extractDigitalText(bytes, limits);
+    if (!digital.requiresOcr) return { status: 'COMPLETED', pageCount: digital.pageCount,
+      extractedText: digital.extractedText ?? '', extractedCharCount: digital.extractedCharCount,
+      requiresOcr: false, extractionRunId: `${sourceDocumentId}-run` };
+    if (!enableSpatialOcr || !ocr.isAvailable()) return { status: 'NEEDS_OCR', pageCount: digital.pageCount,
+      extractedText: '', extractedCharCount: 0, requiresOcr: true, extractionRunId: `${sourceDocumentId}-run` };
+    const pages = Array.from({ length: digital.pageCount }, (_, index) => ({ pageNumber: index + 1,
+      totalPages: digital.pageCount, contentBuffer: bytes, mimeType: 'application/pdf' as const, cleanup() {} }));
+    const output = await ocr.extractTextFromDocumentPages(pages, { signal,
+      ...(limits?.maxPages ? { maxPages: limits.maxPages } : {}),
+      ...(limits?.timeoutMs ? { timeoutMs: limits.timeoutMs } : {}) });
+    return { status: output.extractedCharCount ? 'COMPLETED' : 'PARTIAL', pageCount: output.pageCount,
+      extractedText: output.extractedText, extractedCharCount: output.extractedCharCount,
+      requiresOcr: output.extractedCharCount === 0, extractionRunId: `${sourceDocumentId}-run` };
+  } };
+}
 
 class InMemoryTestStorage implements IObjectStorageService {
   public objects = new Map<string, Buffer>();
@@ -287,6 +308,7 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
       storageService: storage,
       pdfTextExtractor: extractor,
       ocrService: new UnconfiguredOcrService(),
+      documentProcessingOrchestrator: testOrchestrator(extractor, new UnconfiguredOcrService()),
     });
 
     expect(defaultService.getOcrServiceStatus().available).toBe(false);
@@ -354,6 +376,7 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
       storageService: storage,
       pdfTextExtractor: extractor,
       ocrService: testOcrService,
+      documentProcessingOrchestrator: testOrchestrator(extractor, testOcrService),
     });
 
     const scannedPdf = buildRealPdfBuffer({
@@ -449,18 +472,17 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
       },
     });
 
+    const slowExtractor = new PdfJsTextExtractor(trackedLoader, {
+      async renderPage() {
+        return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      },
+    });
     const serviceWithSlowOcr = new PdfDocumentService({
       pdfDocumentRepository: repo,
       storageService: storage,
-      pdfTextExtractor: new PdfJsTextExtractor(trackedLoader, {
-        async renderPage() {
-          return Buffer.from([
-            0x89, 0x50, 0x4e, 0x47,
-            0x0d, 0x0a, 0x1a, 0x0a,
-          ]);
-        },
-      }),
+      pdfTextExtractor: slowExtractor,
       ocrService: slowOcrService,
+      documentProcessingOrchestrator: testOrchestrator(slowExtractor, slowOcrService),
       extractionTimeoutMs: 35,
     });
 
@@ -488,8 +510,8 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
     expect(failedOcrDto.requiresOcr).toBe(true);
     expect(failedOcrDto.errorMessage).toMatch(/excedeu o tempo limite/i);
 
-    // Confirma que a página 3 não foi processada, as páginas 1 e 2 sofreram cleanup e o documento/worker foi destruído
-    expect(cleanedPages).toEqual([1, 2]);
+    // A captura textual sequencial lê e libera as três páginas; o OCR interrompe no limite da página 2.
+    expect(cleanedPages).toEqual([1, 2, 3]);
     expect(docDestroyedCount).toBe(1);
     expect(taskDestroyedCount).toBe(1);
 
@@ -540,6 +562,7 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
       storageService: storage,
       pdfTextExtractor: extractor,
       ocrService: barrierOcrService,
+      documentProcessingOrchestrator: testOrchestrator(extractor, barrierOcrService),
     });
 
     const scannedPdf = buildRealPdfBuffer({
@@ -617,6 +640,7 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
       storageService: storage,
       pdfTextExtractor: extractor,
       ocrService: failingOcrService,
+      documentProcessingOrchestrator: testOrchestrator(extractor, failingOcrService),
     });
 
     const scannedPdf = buildRealPdfBuffer({
@@ -692,6 +716,7 @@ describe('Etapa 3.3 — Preparação do Pipeline de OCR e Classificação de PDF
       storageService: storage,
       pdfTextExtractor: extractor,
       ocrService: testOcrService,
+      documentProcessingOrchestrator: testOrchestrator(extractor, testOcrService),
     });
 
     // 1. Documento em estado COMPLETED (ex.: PDF digital já concluído) -> 409 DOCUMENT_INVALID_OCR_STATE

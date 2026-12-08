@@ -62,8 +62,18 @@ enum DocumentProcessingStatus {
   UPLOADED
   PROCESSING
   COMPLETED
+  PARTIAL
+  CANCELLED
   NEEDS_OCR
   FAILED
+}
+
+enum DocumentExtractionRunStatus {
+  PROCESSING
+  COMPLETED
+  PARTIAL
+  FAILED
+  CANCELLED
 }
 
 enum SimulationStatus {
@@ -163,12 +173,102 @@ model PdfDocument {
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   exam               Exam?               @relation(fields: [examId], references: [id], onDelete: SetNull)
   officialAnswerKeys OfficialAnswerKey[]
+  extractionRuns     DocumentExtractionRun[]
+  visualAssets       DocumentVisualAsset[]
 
   @@index([userId, createdAt])
   @@index([userId, status])
   @@index([examId])
   @@index([documentType])
   @@map("pdf_documents")
+}
+
+model DocumentExtractionRun {
+  id                    String                       @id @default(uuid())
+  pdfDocumentId         String
+  sourceChecksumSha256  String
+  profileId             String
+  profileVersion        String
+  extractorId           String
+  extractorVersion      String
+  status                DocumentExtractionRunStatus  @default(PROCESSING)
+  pageCount             Int
+  result                Json?
+  issueCount            Int                          @default(0)
+  attempt               Int                          @default(1)
+  startedAt             DateTime                     @default(now())
+  completedAt           DateTime?
+  createdAt             DateTime                     @default(now())
+
+  pdfDocument PdfDocument             @relation(fields: [pdfDocumentId], references: [id], onDelete: Cascade)
+  visualAssets DocumentVisualAsset[]
+  contexts     DocumentVisualContext[]
+
+  @@unique([pdfDocumentId, profileId, profileVersion, extractorId, extractorVersion, sourceChecksumSha256, attempt])
+  @@index([pdfDocumentId, createdAt])
+  @@index([status, startedAt])
+  @@map("document_extraction_runs")
+}
+
+model DocumentVisualContext {
+  id                   String   @id
+  extractionRunId      String
+  sourceDocumentId     String
+  pageNumber           Int
+  regionId             String
+  boundingBoxX         Float
+  boundingBoxY         Float
+  boundingBoxWidth     Float
+  boundingBoxHeight    Float
+  title                String?
+  content              Json
+  sources              Json
+  processingVersion    String
+  createdAt            DateTime @default(now())
+
+  extractionRun DocumentExtractionRun @relation(fields: [extractionRunId], references: [id], onDelete: Cascade)
+  visualAssets  DocumentVisualAsset[]
+
+  @@unique([extractionRunId, sourceDocumentId, pageNumber, regionId])
+  @@index([sourceDocumentId, pageNumber])
+  @@map("document_visual_contexts")
+}
+
+model DocumentVisualAsset {
+  id                  String   @id
+  extractionRunId     String
+  pdfDocumentId       String
+  contextId           String?
+  sourceDocumentId    String
+  pageNumber          Int
+  regionId            String
+  boundingBoxX        Float
+  boundingBoxY        Float
+  boundingBoxWidth    Float
+  boundingBoxHeight   Float
+  sourceToAssetTransform Json?
+  type                String
+  extractionMethod    String
+  mimeType            String
+  width               Int
+  height              Int
+  sizeBytes           Int
+  checksumSha256      String
+  processingVersion   String
+  storageBucket       String
+  objectKey           String   @unique
+  caption             String?
+  textRepresentation  String?
+  createdAt           DateTime @default(now())
+
+  extractionRun DocumentExtractionRun @relation(fields: [extractionRunId], references: [id], onDelete: Cascade)
+  pdfDocument   PdfDocument           @relation(fields: [pdfDocumentId], references: [id], onDelete: Cascade)
+  context       DocumentVisualContext? @relation(fields: [contextId], references: [id], onDelete: SetNull)
+
+  @@unique([extractionRunId, pageNumber, regionId, checksumSha256])
+  @@index([pdfDocumentId, pageNumber])
+  @@index([contextId])
+  @@map("document_visual_assets")
 }
 
 model Question {
