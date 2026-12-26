@@ -181,3 +181,7 @@ npm run build
 ---
 
 *QuestForge — Desenvolvido com foco em robustez técnica, privacidade de dados e eficácia nos estudos.*
+
+# Atualizações 
+
+Projeto segue em desenvolvimento.
