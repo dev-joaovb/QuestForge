@@ -185,3 +185,7 @@ npm run build
 # Atualizações 
 
 Projeto segue em desenvolvimento.
+
+# Em breve
+
+Gabarito para acompanhar os resultados, após prova realizada. A sincronia do gabarito da prova com a prova, vai depender dos PDF enviados antes da realização do exame.
