@@ -184,7 +184,7 @@ npm run build
 
 # Atualizações 
 
-Projeto segue em desenvolvimento.
+Projeto segue em desenvolvimento. Em breve estará disponível para testes no banco de dados.
 
 # Em breve
 
